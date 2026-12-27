@@ -1,7 +1,7 @@
 //! Zrzuty z gry z zaczernionym wszystkim poza oknem giełdy.
 use poe2_flipper::{config::Config, market::ItemNames, ocr::Reader, rate::Fraction};
 
-fn check(file: &str, have: &str, ratio: Fraction) {
+fn check(file: &str, want: &str, have: &str, ratio: Fraction, fee: u64) {
     let config = Config::parse(include_str!("../config.toml")).unwrap();
     let image = image::open(format!("{}/tests/data/{file}", env!("CARGO_MANIFEST_DIR")))
         .unwrap()
@@ -10,23 +10,54 @@ fn check(file: &str, have: &str, ratio: Fraction) {
         .unwrap()
         .read(&image, &ItemNames::embedded().all())
         .unwrap();
-    assert_eq!(
-        (reading.want.as_str(), reading.have.as_str()),
-        ("Exalted Orb", have)
-    );
+    assert_eq!((reading.want.as_str(), reading.have.as_str()), (want, have));
     assert_eq!(reading.ratio, ratio);
-    assert_eq!(reading.fee, Some(120));
+    assert_eq!(reading.fee, Some(fee));
     assert!(reading.warnings.is_empty(), "{:?}", reading.warnings);
 }
 
 #[test]
 fn reads_chaos_screenshot() {
-    check("chaos.png", "Chaos Orb", Fraction::new(1603, 100));
+    check(
+        "chaos.png",
+        "Exalted Orb",
+        "Chaos Orb",
+        Fraction::new(1603, 100),
+        120,
+    );
 }
 
 #[test]
 fn reads_divine_screenshot() {
-    check("divine.png", "Divine Orb", Fraction::from_integer(372));
+    check(
+        "divine.png",
+        "Exalted Orb",
+        "Divine Orb",
+        Fraction::from_integer(372),
+        120,
+    );
+}
+
+#[test]
+fn reads_two_line_name_and_single_item_fee() {
+    check(
+        "soul_core.png",
+        "Soul Core of Citaqualotl",
+        "Exalted Orb",
+        Fraction::new(1, 75),
+        850,
+    );
+}
+
+#[test]
+fn reads_single_item_purchase() {
+    check(
+        "ancient_rib.png",
+        "Ancient Rib",
+        "Exalted Orb",
+        Fraction::new(1, 600),
+        1500,
+    );
 }
 
 #[test]

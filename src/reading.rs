@@ -1,4 +1,4 @@
-use crate::rate::{Fraction, parse_positive};
+use crate::rate::{Fraction, exact_text, parse_positive};
 
 const EXALTED: &str = "Exalted Orb";
 const CHAOS: &str = "Chaos Orb";
@@ -84,15 +84,21 @@ impl RawReading {
         {
             warnings.push("Ilości nie pasują do kursu. Sprawdź odczyt.".into());
         }
-        let fee = match (self.gold, self.want_count) {
+        let want_count = self
+            .want_count
+            .or_else(|| small_count(self.have_count?, ratio));
+        let fee = match (self.gold, want_count) {
             (Some(gold), Some(count)) if count > 0 && gold > 0 && gold % count == 0 => {
                 Some(gold / count)
             }
-            _ => {
-                warnings.push("Nie ustaliłem opłaty w goldzie za sztukę.".into());
-                None
-            }
+            _ => None,
         };
+        if fee.is_none() && have == EXALTED {
+            warnings.push(
+                "Nie ustaliłem opłaty w goldzie za sztukę. Wpisz w grze ilość co najmniej 10 i powtórz odczyt albo podaj opłatę ręcznie."
+                    .into(),
+            );
+        }
         Ok(Reading {
             want,
             have,
@@ -105,6 +111,15 @@ impl RawReading {
 }
 
 impl Reading {
+    /// Kurs zapisany tak jak w grze: „1 : 600” albo „16,03 : 1”.
+    pub fn ratio_text(&self) -> String {
+        if self.ratio < Fraction::from_integer(1) {
+            format!("1 : {}", exact_text(self.ratio.recip()))
+        } else {
+            format!("{} : 1", exact_text(self.ratio))
+        }
+    }
+
     pub fn update(&self) -> Result<Update, String> {
         use PriceField::*;
         let (want, have) = (self.want.as_str(), self.have.as_str());
@@ -138,6 +153,14 @@ impl Reading {
             )),
         }
     }
+}
+
+/// OCR nie widzi samotnej cyfry, więc ilość „I want” poniżej 10 wynika z „I have” i kursu.
+fn small_count(have: u64, ratio: Fraction) -> Option<u64> {
+    let exact = ratio * i128::from(have);
+    let count = exact.round();
+    let valid = (1..=9).contains(&count.to_integer()) && within_percent(exact, count, 2);
+    valid.then(|| count.to_integer().try_into().ok()).flatten()
 }
 
 /// Najczęstsza wartość, o ile powtórzyła się co najmniej dwa razy. Przy remisie nie zgaduje.
@@ -297,6 +320,39 @@ mod tests {
     }
 
     #[test]
+    fn derives_single_digit_count_from_ratio() {
+        assert_eq!(small_count(600, Fraction::new(1, 600)), Some(1));
+        assert_eq!(small_count(226, Fraction::new(100, 7533)), Some(3));
+        assert_eq!(small_count(100, Fraction::new(1, 40)), None);
+        assert_eq!(small_count(600, Fraction::new(1, 30)), None);
+
+        let mut raw = raw("Regal Orb", EXALTED, "1 : 600");
+        raw.have_count = Some(600);
+        raw.gold = Some(1500);
+        let reading = raw.interpret(&NAMES).unwrap();
+        assert_eq!((reading.fee, reading.warnings.len()), (Some(1500), 0));
+    }
+
+    #[test]
+    fn missing_fee_matters_only_when_buying() {
+        assert_eq!(
+            raw("Regal Orb", EXALTED, "1 : 5")
+                .interpret(&NAMES)
+                .unwrap()
+                .warnings
+                .len(),
+            1
+        );
+        assert!(
+            raw(DIVINE, "Regal Orb", "1 : 5")
+                .interpret(&NAMES)
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn maps_every_supported_direction() {
         use PriceField::*;
         for (want, have, field) in [
@@ -332,6 +388,6 @@ mod tests {
         let mut raw = raw(EXALTED, DIVINE, "372 : 1");
         raw.market_ratio = parse_ratio("300 : 1");
         let reading = raw.interpret(&NAMES).unwrap();
-        assert_eq!(reading.warnings.len(), 2);
+        assert_eq!(reading.warnings.len(), 1);
     }
 }

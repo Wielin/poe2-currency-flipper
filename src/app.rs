@@ -21,6 +21,9 @@ const FEE: &str = "fee";
 const BUDGET_EX: &str = "budget_ex";
 const BUDGET_GOLD: &str = "budget_gold";
 const CONTACT: &str = "api_contact";
+const CONTACT_HELP: &str = "GGG wymaga, żeby program pytający ich API podawał kontakt do autora.\n\
+    Adres zostaje na tym komputerze i trafia tylko do GGG, w nagłówku zapytania.\n\
+    To nie jest logowanie do konta gry.";
 
 fn key(field: PriceField) -> &'static str {
     match field {
@@ -266,7 +269,7 @@ impl FlipperApp {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             for (label, setting, hint) in [
                 ("Budżet Ex", BUDGET_EX, "np. 3000"),
                 ("Budżet golda", BUDGET_GOLD, "bez limitu"),
@@ -292,7 +295,9 @@ impl FlipperApp {
                 }
                 ui.add_space(8.0);
             }
-            ui.separator();
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
             let stale = self.config.app.stale_minutes;
             let mut results = Vec::new();
             for input in [&mut self.divine, &mut self.chaos] {
@@ -311,12 +316,13 @@ impl FlipperApp {
     fn side_bar(&mut self, ui: &mut Ui) {
         ui.heading("Top 5 do sprawdzenia");
         ui.horizontal(|ui| {
-            ui.label("Kontakt dla GGG");
+            ui.label("Kontakt dla GGG").on_hover_text(CONTACT_HELP);
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.contact)
                     .hint_text("e-mail")
                     .desired_width(150.0),
             );
+            let field = field.on_hover_text(CONTACT_HELP);
             if field.lost_focus() {
                 let result = self.store.set_setting(CONTACT, self.contact.trim());
                 self.report(result);
@@ -406,10 +412,10 @@ impl FlipperApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong("Odczyt z ekranu:");
                     ui.label(format!(
-                        "{} > {}, kurs {} : 1",
-                        reading.have,
+                        "chcesz {}, masz {}, kurs {}",
                         reading.want,
-                        exact_text(reading.ratio)
+                        reading.have,
+                        reading.ratio_text()
                     ));
                     if let Some(fee) = reading.fee {
                         ui.label(format!("opłata {fee} golda/szt."));
@@ -839,6 +845,47 @@ mod tests {
         harness.get_by_label("2. Ex > Regal Orb > Divine > Ex");
         harness.get_by_label("na 100 tys. golda: +70,62 Ex");
         harness.get_by_label("gold razem: 424 800");
+    }
+
+    /// Górny pasek nie może się nakładać, także w najmniejszym oknie i ze starymi kursami.
+    #[test]
+    fn top_bar_widgets_do_not_overlap() {
+        for width in [818.0, 1000.0, 1161.0, 1600.0] {
+            for filled in [false, true] {
+                let mut harness = harness(|store| {
+                    if filled {
+                        control_case(store);
+                        store.save_quote("", "chaos_sells_ex", "16,03").unwrap();
+                        store.set_setting(BUDGET_GOLD, "445 752").unwrap();
+                    }
+                });
+                if filled {
+                    harness.state_mut().divine.saved.as_mut().unwrap().read_at = 0;
+                    harness.state_mut().chaos.saved.as_mut().unwrap().read_at = 0;
+                }
+                harness.set_size(egui::vec2(width, 780.0));
+                harness.run();
+                let mut rects = Vec::new();
+                for label in ["Budżet Ex", "Budżet golda", "1 Divine =", "1 Chaos ="] {
+                    rects.extend(harness.query_all_by_label(label).map(|n| (label, n.rect())));
+                }
+                rects.extend(
+                    harness
+                        .query_all_by_role(egui::accesskit::Role::TextInput)
+                        .map(|n| ("pole", n.rect())),
+                );
+                for (i, (name, a)) in rects.iter().enumerate() {
+                    assert!(a.right() <= width, "{name} wychodzi poza okno {width}");
+                    for (other, b) in &rects[i + 1..] {
+                        let overlap = a.intersect(*b);
+                        assert!(
+                            a == b || overlap.width() < 1.0 || overlap.height() < 1.0,
+                            "{name} nachodzi na {other} przy szerokości {width}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -29,11 +29,12 @@ const fn field(x: f32, y: f32, width: f32, height: f32) -> Field {
     }
 }
 
-const WANT_NAME: Field = field(-319.0, -95.0, 175.0, 30.0);
+// Długie nazwy gra łamie na dwa wiersze, dlatego pola nazw są wyższe.
+const WANT_NAME: Field = field(-319.0, -100.0, 175.0, 42.0);
 const WANT_COUNT: Field = field(-128.0, -93.0, 74.0, 28.0);
 const ORDER_RATIO: Field = field(-47.0, -93.0, 96.0, 26.0);
 const HAVE_COUNT: Field = field(55.0, -93.0, 72.0, 28.0);
-const HAVE_NAME: Field = field(181.0, -95.0, 160.0, 30.0);
+const HAVE_NAME: Field = field(181.0, -100.0, 160.0, 42.0);
 const MARKET_RATIO: Field = field(-97.0, -135.0, 200.0, 22.0);
 const GOLD: Field = field(-15.0, -42.0, 110.0, 22.0);
 
@@ -111,10 +112,11 @@ impl Reader {
         let x = (anchor.0 + field.x * ui).max(0.0) as u32;
         let y = (anchor.1 + field.y * ui).max(0.0) as u32;
         let (width, height) = ((field.width * ui) as u32, (field.height * ui) as u32);
-        let crop = crop_imm(image, x, y, width, height).to_image();
+        let mut crop = crop_imm(image, x, y, width, height).to_image();
         if crop.width() == 0 || crop.height() == 0 {
             return Ok(String::new());
         }
+        stretch_contrast(&mut crop);
         let target = |size: u32| ((size * scale) as f32 / ui).round().max(1.0) as u32;
         let big = resize(
             &crop,
@@ -198,4 +200,16 @@ impl Reader {
 struct Line {
     text: String,
     center: (f32, f32),
+}
+
+/// Ilości w polach są szare lub czerwone na ciemnym tle i bez tego OCR je pomija.
+fn stretch_contrast(image: &mut RgbaImage) {
+    let brightness = |p: &image::Rgba<u8>| p.0[0].max(p.0[1]).max(p.0[2]);
+    let darkest = image.pixels().map(brightness).min().unwrap_or(0);
+    let brightest = image.pixels().map(brightness).max().unwrap_or(0);
+    let range = u32::from(brightest - darkest).max(1);
+    for pixel in image.pixels_mut() {
+        let value = (u32::from(brightness(pixel) - darkest) * 255 / range) as u8;
+        *pixel = image::Rgba([value, value, value, 255]);
+    }
 }
