@@ -1,0 +1,39 @@
+[package]
+name = "poe2-flipper"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "clipboard"] }
+global-hotkey = "0.11"
+image = { version = "0.25", default-features = false }
+num-rational = { version = "0.4", default-features = false, features = ["std"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+ureq = "3"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+egui_kittest = "0.38"
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

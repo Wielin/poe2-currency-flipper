@@ -1,0 +1,201 @@
+use image::RgbaImage;
+use image::imageops::{FilterType, crop_imm, resize};
+use windows::Globalization::Language;
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Storage::Streams::DataWriter;
+use windows::core::{HSTRING, Result as WinResult};
+
+use crate::reading::{RawReading, Reading, majority, parse_count, parse_ratio};
+
+const REFERENCE_HEIGHT: f32 = 1080.0;
+const SCALES: [u32; 5] = [2, 3, 4, 5, 6];
+
+/// Położenie pola względem środka napisu „PLACE ORDER” przy wysokości 1080 px.
+#[derive(Clone, Copy)]
+struct Field {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+const fn field(x: f32, y: f32, width: f32, height: f32) -> Field {
+    Field {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+const WANT_NAME: Field = field(-319.0, -95.0, 175.0, 30.0);
+const WANT_COUNT: Field = field(-128.0, -93.0, 74.0, 28.0);
+const ORDER_RATIO: Field = field(-47.0, -93.0, 96.0, 26.0);
+const HAVE_COUNT: Field = field(55.0, -93.0, 72.0, 28.0);
+const HAVE_NAME: Field = field(181.0, -95.0, 160.0, 30.0);
+const MARKET_RATIO: Field = field(-97.0, -135.0, 200.0, 22.0);
+const GOLD: Field = field(-15.0, -42.0, 110.0, 22.0);
+
+pub struct Reader {
+    engine: OcrEngine,
+}
+
+impl Reader {
+    pub fn new(languages: &[String]) -> Result<Self, String> {
+        languages
+            .iter()
+            .find_map(|tag| {
+                let language = Language::CreateLanguage(&HSTRING::from(tag.as_str())).ok()?;
+                OcrEngine::TryCreateFromLanguage(&language).ok()
+            })
+            .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
+            .map(|engine| Self { engine })
+            .ok_or_else(|| "Windows nie ma zainstalowanego żadnego języka OCR.".into())
+    }
+
+    pub fn read(&self, image: &RgbaImage, item_names: &[&str]) -> Result<Reading, String> {
+        let anchor = self
+            .find_place_order(image)
+            .map_err(|e| format!("Błąd OCR: {e}"))?
+            .ok_or("Nie widzę okna Currency Exchange na zrzucie.")?;
+        let raw = self
+            .read_fields(image, anchor)
+            .map_err(|e| format!("Błąd OCR: {e}"))?;
+        raw.interpret(item_names)
+    }
+
+    fn read_fields(&self, image: &RgbaImage, anchor: (f32, f32)) -> WinResult<RawReading> {
+        let count = |f| self.voted(image, anchor, f, parse_count);
+        let ratio = |f| self.voted(image, anchor, f, parse_ratio);
+        let name = |f| -> WinResult<Vec<String>> {
+            SCALES
+                .iter()
+                .map(|&s| self.text(image, anchor, f, s))
+                .collect()
+        };
+        Ok(RawReading {
+            want_names: name(WANT_NAME)?,
+            have_names: name(HAVE_NAME)?,
+            order_ratio: ratio(ORDER_RATIO)?,
+            market_ratio: ratio(MARKET_RATIO)?,
+            want_count: count(WANT_COUNT)?,
+            have_count: count(HAVE_COUNT)?,
+            gold: count(GOLD)?,
+        })
+    }
+
+    /// Pojedynczy odczyt potrafi pomylić „1” z „7”, dlatego każde powiększenie ma głos.
+    fn voted<T: PartialEq>(
+        &self,
+        image: &RgbaImage,
+        anchor: (f32, f32),
+        field: Field,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> WinResult<Option<T>> {
+        let mut votes = Vec::new();
+        for scale in SCALES {
+            votes.extend(parse(&self.text(image, anchor, field, scale)?));
+        }
+        Ok(majority(votes))
+    }
+
+    fn text(
+        &self,
+        image: &RgbaImage,
+        anchor: (f32, f32),
+        field: Field,
+        scale: u32,
+    ) -> WinResult<String> {
+        let ui = image.height() as f32 / REFERENCE_HEIGHT;
+        let x = (anchor.0 + field.x * ui).max(0.0) as u32;
+        let y = (anchor.1 + field.y * ui).max(0.0) as u32;
+        let (width, height) = ((field.width * ui) as u32, (field.height * ui) as u32);
+        let crop = crop_imm(image, x, y, width, height).to_image();
+        if crop.width() == 0 || crop.height() == 0 {
+            return Ok(String::new());
+        }
+        let target = |size: u32| ((size * scale) as f32 / ui).round().max(1.0) as u32;
+        let big = resize(
+            &crop,
+            target(crop.width()),
+            target(crop.height()),
+            FilterType::CatmullRom,
+        );
+        let lines = self.recognize(&big)?;
+        Ok(lines
+            .into_iter()
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join(" "))
+    }
+
+    fn find_place_order(&self, image: &RgbaImage) -> WinResult<Option<(f32, f32)>> {
+        for scale in [1, 2] {
+            let limit = OcrEngine::MaxImageDimension()?;
+            if image.width().max(image.height()) * scale > limit {
+                break;
+            }
+            let enlarged;
+            let source = if scale == 1 {
+                image
+            } else {
+                enlarged = resize(
+                    image,
+                    image.width() * scale,
+                    image.height() * scale,
+                    FilterType::CatmullRom,
+                );
+                &enlarged
+            };
+            let found = self
+                .recognize(source)?
+                .into_iter()
+                .find(|l| l.text.to_uppercase().contains("PLACE ORDER"));
+            if let Some(line) = found {
+                let scale = scale as f32;
+                return Ok(Some((line.center.0 / scale, line.center.1 / scale)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn recognize(&self, image: &RgbaImage) -> WinResult<Vec<Line>> {
+        let mut pixels = image.as_raw().clone();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let writer = DataWriter::new()?;
+        writer.WriteBytes(&pixels)?;
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+            &writer.DetachBuffer()?,
+            BitmapPixelFormat::Bgra8,
+            image.width() as i32,
+            image.height() as i32,
+        )?;
+        let result = self.engine.RecognizeAsync(&bitmap)?.join()?;
+
+        let mut lines = Vec::new();
+        for line in result.Lines()? {
+            let (mut left, mut top) = (f32::MAX, f32::MAX);
+            let (mut right, mut bottom) = (0.0_f32, 0.0_f32);
+            for word in line.Words()? {
+                let r = word.BoundingRect()?;
+                left = left.min(r.X);
+                top = top.min(r.Y);
+                right = right.max(r.X + r.Width);
+                bottom = bottom.max(r.Y + r.Height);
+            }
+            lines.push(Line {
+                text: line.Text()?.to_string_lossy(),
+                center: ((left + right) / 2.0, (top + bottom) / 2.0),
+            });
+        }
+        Ok(lines)
+    }
+}
+
+struct Line {
+    text: String,
+    center: (f32, f32),
+}

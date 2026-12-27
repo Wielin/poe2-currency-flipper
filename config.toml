@@ -1,0 +1,30 @@
+# Opłaty w goldzie za każdą OTRZYMANĄ sztukę.
+# exalted potwierdzone na zrzutach z gry (27.12.2026), chaos i divine sprawdź u siebie.
+[fees]
+exalted = 120
+chaos = 160
+divine = 800
+
+# Ranking kandydatów z publicznego API GGG (tylko zakończone godziny).
+[ranking]
+league = "Conquerors of Wraeclast"
+hours = 6
+min_hours = 4
+top = 5
+# Minimalny obrót na godzinę w słabszym z dwóch rynków, w Exalted.
+min_volume_ex = 5000
+# Marże powyżej tego progu to zwykle pomyłkowe transakcje.
+max_margin_percent = 100
+# Jaką część godzinowego obrotu realnie możesz przejąć.
+volume_share_percent = 10
+
+[app]
+# Po tylu minutach kurs jest oznaczany jako stary.
+stale_minutes = 30
+
+[ocr]
+# Skrót działa globalnie i nie dociera do gry. Przykłady: "F9", "ctrl+shift+KeyE".
+hotkey = "F9"
+window_title = "Path of Exile 2"
+# Języki OCR w kolejności prób; muszą być zainstalowane w Windows.
+languages = ["en-US", "pl"]

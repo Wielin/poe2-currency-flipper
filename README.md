@@ -1,0 +1,48 @@
+# POE2 Flipper
+
+Kalkulator flipów na Currency Exchange w Path of Exile 2. Liczy i doradza; zlecenia w grze składasz sam.
+
+## Uruchomienie
+
+Wymagania: Windows 11, [Rust](https://rustup.rs) oraz Visual Studio Build Tools (C++ i Windows SDK). Smart App Control blokuje lokalnie zbudowane programy, więc musi być wyłączony.
+
+```powershell
+cargo build --release
+.\target\release\poe2-flipper.exe
+```
+
+Testy: `cargo test`. Program czyta `config.toml` z folderu projektu, a dane zapisuje w `data\` (baza SQLite i pobrane godziny z API).
+
+## Jak używać
+
+1. Wpisz budżet w Ex i w goldzie (puste pole golda oznacza brak limitu).
+2. Wpisz kontakt dla GGG i kliknij **Pobierz z API**. Adres trafia tylko do lokalnej bazy i do nagłówka zapytań do GGG, które tego wymaga.
+3. Kliknij przedmiot z listy top 5, po czym otwórz go w grze na giełdzie.
+4. Przy otwartym oknie giełdy naciśnij **F9**. Zrób osobny odczyt dla kupna (chcesz X, masz Exalted), sprzedaży (chcesz Divine lub Chaos, masz X) i kursu Divine/Chaos na Exalted.
+5. Wróć do programu i zatwierdź odczyty. Nic nie zmienia danych bez zatwierdzenia.
+
+Przy kupnie wpisz w grze ilość, wtedy opłata w goldzie za sztukę policzy się sama. Wszystko możesz też wpisać ręcznie: `0,11`, `11/100` albo `11:100`.
+
+## Co oznaczają wyniki
+
+- Trasy są posortowane po zysku na 100 tys. golda. Stratne mają napis **STRATA**.
+- „Bez powrotu na Ex” to wariant, w którym zostajesz w Divine lub Chaos. Zysk jest wtedy tylko wyceną.
+- Program kupuje tylko tyle sztuk, ile da się w całości sprzedać. Reszta Ex zostaje jako „niewydane”.
+
+## Top 5: ograniczenia
+
+- API GGG pokazuje tylko zakończone godziny, a ranking bierze medianę z sześciu, więc aktualna cena może być inna.
+- To średnie z transakcji, a nie oferty, które na pewno dostaniesz.
+- Opłat w goldzie za przedmioty nie ma w API, dlatego ranking ich nie uwzględnia.
+- Każda godzina zawiera najwyżej 5000 rynków, więc czegoś może w niej brakować.
+- Ranking pomija przedmioty z małym obrotem, z marżą powyżej 100% i takie, które w którejkolwiek godzinie były stratne. Progi są w `config.toml`.
+
+## Zasady GGG
+
+- Jedno naciśnięcie skrótu to jeden zrzut. Przytrzymanie klawisza go nie powtarza, a program nie czyta ekranu z timera.
+- Zrzut powstaje tylko wtedy, gdy na wierzchu jest okno gry.
+- Program nie steruje myszką ani klawiaturą, nie czyta pamięci gry i nie używa `/api/trade2` ani POESESSID.
+
+Nazwy przedmiotów w `assets/item_names.json` pochodzą z [RePoE](https://repoe-fork.github.io/poe2/).
+
+This product isn't affiliated with or endorsed by Grinding Gear Games in any way.

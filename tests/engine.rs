@@ -1,0 +1,162 @@
+use poe2_flipper::config::Fees;
+use poe2_flipper::engine::{Budget, Currency, Prices, RouteResult, evaluate};
+use poe2_flipper::rate::{Fraction, format_fraction, parse_positive};
+
+const FEES: Fees = Fees {
+    exalted: 120,
+    chaos: 160,
+    divine: 800,
+};
+
+fn p(text: &str) -> Option<Fraction> {
+    Some(parse_positive(text).unwrap())
+}
+
+fn control_prices() -> Prices {
+    Prices {
+        item_cost_ex: p("30"),
+        item_sells_divine: p("0,11"),
+        divine_sells_ex: p("300"),
+        ..Prices::default()
+    }
+}
+
+fn budget(exalted: u64, gold: Option<u64>) -> Budget {
+    Budget { exalted, gold }
+}
+
+fn full(results: &[RouteResult]) -> &RouteResult {
+    results.iter().find(|r| r.realized).unwrap()
+}
+
+fn stay(results: &[RouteResult]) -> &RouteResult {
+    results.iter().find(|r| !r.realized).unwrap()
+}
+
+#[test]
+fn control_case_from_prompt() {
+    let results = evaluate(&control_prices(), 200, &FEES, budget(3000, None));
+    let route = full(&results);
+    let got: Vec<_> = route.steps.iter().map(|s| (s.receive, s.gold)).collect();
+    assert_eq!(got, [(100, 20_000), (11, 8_800), (3300, 396_000)]);
+    assert_eq!(route.gold, 424_800);
+    assert_eq!(route.unspent_ex, 0);
+    assert_eq!(route.profit_ex(), Fraction::from_integer(300));
+    assert_eq!(route.profit_percent(), Some(Fraction::from_integer(10)));
+    assert_eq!(
+        format_fraction(route.profit_per_100k_gold().unwrap(), 2),
+        "70,62"
+    );
+    assert_eq!(
+        route.path(),
+        [
+            Currency::Exalted,
+            Currency::Item,
+            Currency::Divine,
+            Currency::Exalted
+        ]
+    );
+}
+
+#[test]
+fn staying_in_divine_skips_the_expensive_step() {
+    let results = evaluate(&control_prices(), 200, &FEES, budget(3000, None));
+    let route = stay(&results);
+    assert_eq!(route.gold, 28_800);
+    assert_eq!(route.profit_ex(), Fraction::from_integer(300));
+    assert!(
+        !results[0].realized,
+        "tańszy w goldzie wariant ma być pierwszy"
+    );
+}
+
+#[test]
+fn buys_only_items_that_will_be_used() {
+    let results = evaluate(&control_prices(), 200, &FEES, budget(3150, None));
+    let route = full(&results);
+    assert_eq!(route.steps[0].receive, 100);
+    assert_eq!((route.spent_ex, route.unspent_ex), (3000, 150));
+    assert_eq!(route.profit_ex(), Fraction::from_integer(300));
+}
+
+#[test]
+fn gold_budget_limits_each_variant_separately() {
+    let results = evaluate(&control_prices(), 200, &FEES, budget(3000, Some(200_000)));
+    let route = full(&results);
+    assert_eq!(route.steps[1].receive, 5);
+    assert!(route.gold <= 200_000);
+    assert_eq!(stay(&results).steps[1].receive, 11);
+}
+
+#[test]
+fn binary_search_matches_brute_force() {
+    let prices = Prices {
+        item_cost_ex: p("7/3"),
+        item_sells_chaos: p("0,17"),
+        chaos_sells_ex: p("16,03"),
+        ..Prices::default()
+    };
+    for gold in (0..60_000).step_by(1_700) {
+        let limited = evaluate(&prices, 37, &FEES, budget(400, Some(gold)));
+        for realized in [true, false] {
+            let got = limited.iter().find(|r| r.realized == realized).unwrap();
+            let best = (0..=400)
+                .map(|ex| evaluate(&prices, 37, &FEES, budget(ex, None)))
+                .filter_map(|rs| rs.into_iter().find(|r| r.realized == realized))
+                .filter(|r| r.gold <= i128::from(gold))
+                .map(|r| r.spent_ex)
+                .max()
+                .unwrap();
+            assert_eq!(got.spent_ex, best, "gold={gold} realized={realized}");
+        }
+    }
+}
+
+#[test]
+fn steps_never_use_more_than_available() {
+    let prices = Prices {
+        item_cost_ex: p("1:3"),
+        item_sells_ex: p("0,4"),
+        item_sells_divine: p("1/977"),
+        item_sells_chaos: p("0,023"),
+        divine_sells_ex: p("372"),
+        chaos_sells_ex: p("1475:92"),
+    };
+    for ex in 0..700 {
+        for route in evaluate(&prices, 5, &FEES, budget(ex, None)) {
+            assert!(route.spent_ex <= i128::from(ex));
+            for pair in route.steps.windows(2) {
+                assert_eq!(pair[0].receive, pair[1].pay);
+            }
+        }
+    }
+}
+
+#[test]
+fn losing_and_empty_routes_go_last() {
+    let mut prices = control_prices();
+    prices.item_sells_ex = p("25");
+    prices.item_sells_chaos = p("0,001");
+    prices.chaos_sells_ex = p("16");
+    let results = evaluate(&prices, 200, &FEES, budget(3000, None));
+    assert_eq!(results.len(), 5);
+    assert!(results[2].is_loss());
+    assert!(results[3].is_empty() && results[4].is_empty());
+    assert_eq!(results[3].profit_percent(), None);
+}
+
+#[test]
+fn missing_prices_skip_routes() {
+    assert!(evaluate(&Prices::default(), 1, &FEES, budget(100, None)).is_empty());
+    let only_buy = Prices {
+        item_cost_ex: p("30"),
+        ..Prices::default()
+    };
+    assert!(evaluate(&only_buy, 1, &FEES, budget(100, None)).is_empty());
+}
+
+#[test]
+fn fees_match_screenshots() {
+    assert_eq!(1475 * FEES.exalted, 177_000);
+    assert_eq!(372 * FEES.exalted, 44_640);
+}
