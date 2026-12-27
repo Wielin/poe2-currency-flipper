@@ -273,14 +273,21 @@ impl FlipperApp {
             }
         };
         let item = update.item.clone().unwrap_or_default();
+        // Pusty zapis oznacza brak kursu, tak samo jak ręczne wyczyszczenie pola.
+        let value = update.value.map(exact_text).unwrap_or_default();
         let result = self
             .store
-            .save_quote(&item, key(update.field), &exact_text(update.value))
+            .save_quote(&item, key(update.field), &value)
             .and_then(|()| match update.item_fee {
                 Some(fee) => self.store.save_quote(&item, FEE, &fee.to_string()),
                 None => Ok(()),
             });
         self.report(result);
+        if let Some(gold) = reading.player_gold {
+            self.budget_gold = grouped(gold.into());
+            let result = self.store.set_setting(BUDGET_GOLD, &self.budget_gold);
+            self.report(result);
+        }
         if update.item.is_some() {
             self.refresh_items();
             self.select(item);
@@ -442,6 +449,9 @@ impl FlipperApp {
                     ));
                     if let Some(fee) = reading.fee {
                         ui.label(format!("opłata {fee} golda/szt."));
+                    }
+                    if let Some(gold) = reading.player_gold {
+                        ui.label(format!("budżet golda: {}", grouped(gold.into())));
                     }
                     // Skróty dotyczą zawsze pierwszego odczytu, więc tylko on ma je na przyciskach.
                     let label = |text: &str, hotkey: &str| match index {
@@ -992,6 +1002,44 @@ mod tests {
         harness.run();
         assert_eq!(harness.state().divine.text, "300");
         assert!(harness.state().readings.is_empty());
+    }
+
+    #[test]
+    fn approving_no_stock_clears_the_old_price() {
+        let mut harness = harness(control_case);
+        let mut no_stock = reading("Divine Orb", "Regal Orb", (1, 1));
+        no_stock.ratio = None;
+        for message in [Message::Reading(Ok(no_stock)), Message::Decision(true)] {
+            harness.state().sender.send(message).unwrap();
+        }
+        harness.run();
+        let form = harness.state().form.as_ref().unwrap();
+        assert_eq!(form.sells_divine.text, "");
+        assert_eq!(form.cost_ex.text, "30");
+        assert!(
+            harness
+                .query_by_label("1. Ex > Regal Orb > Divine")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn player_gold_becomes_budget_only_after_approval() {
+        let mut harness = harness(control_case);
+        let mut reading = reading("Orb of Alchemy", "Exalted Orb", (1, 4));
+        reading.player_gold = Some(46_627);
+        for (accepted, budget) in [(false, ""), (true, "46 627")] {
+            let sender = harness.state().sender.clone();
+            sender.send(Message::Reading(Ok(reading.clone()))).unwrap();
+            harness.run();
+            harness.get_by_label("budżet golda: 46 627");
+            sender.send(Message::Decision(accepted)).unwrap();
+            harness.run();
+            assert_eq!(harness.state().budget_gold, budget);
+        }
+        assert_eq!(parse_count(&harness.state().budget_gold), Some(46_627));
+        let saved = harness.state().store.setting(BUDGET_GOLD).unwrap();
+        assert_eq!(saved.as_deref(), Some("46 627"));
     }
 
     #[test]

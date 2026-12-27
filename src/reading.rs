@@ -12,9 +12,13 @@ pub struct RawReading {
     pub have_names: Vec<String>,
     pub order_ratio: Option<Fraction>,
     pub market_ratio: Option<Fraction>,
+    /// Gra pokazuje „No Stock” zamiast kursu rynkowego.
+    pub no_stock: bool,
     pub want_count: Option<u64>,
     pub have_count: Option<u64>,
     pub gold: Option<u64>,
+    /// Gold gracza z panelu ekwipunku.
+    pub player_gold: Option<u64>,
 }
 
 /// Odczyt okna giełdy. Kursy oznaczają, ile „I want” przypada na jedno „I have”.
@@ -22,10 +26,13 @@ pub struct RawReading {
 pub struct Reading {
     pub want: String,
     pub have: String,
-    pub ratio: Fraction,
+    /// `None` oznacza brak ofert („No Stock”).
+    pub ratio: Option<Fraction>,
     pub market_ratio: Option<Fraction>,
     /// Gold za jedną otrzymaną sztukę.
     pub fee: Option<u64>,
+    /// Gold gracza; `None`, gdy ekwipunek jest zamknięty albo nieczytelny.
+    pub player_gold: Option<u64>,
     pub warnings: Vec<String>,
 }
 
@@ -45,7 +52,8 @@ pub struct Update {
     /// `None` dla kursów Divine i Chaos.
     pub item: Option<String>,
     pub field: PriceField,
-    pub value: Fraction,
+    /// `None` czyści zapisany kurs, bo nie ma żadnych ofert.
+    pub value: Option<Fraction>,
     pub item_fee: Option<u64>,
 }
 
@@ -63,6 +71,20 @@ impl RawReading {
         };
         let want = name(&self.want_names, "I want")?;
         let have = name(&self.have_names, "I have")?;
+        if self.no_stock {
+            // Kurs zlecenia to wtedy tylko domyślne 1 : 1 albo własna propozycja gracza.
+            return Ok(Reading {
+                want,
+                have,
+                ratio: None,
+                market_ratio: None,
+                fee: fee_per_unit(self.gold, self.want_count),
+                player_gold: self.player_gold,
+                warnings: vec![
+                    "Brak ofert (No Stock). Zatwierdzenie wyczyści zapisany kurs.".into(),
+                ],
+            });
+        }
         let ratio = self
             .order_ratio
             .or(self.market_ratio)
@@ -87,12 +109,7 @@ impl RawReading {
         let want_count = self
             .want_count
             .or_else(|| small_count(self.have_count?, ratio));
-        let fee = match (self.gold, want_count) {
-            (Some(gold), Some(count)) if count > 0 && gold > 0 && gold % count == 0 => {
-                Some(gold / count)
-            }
-            _ => None,
-        };
+        let fee = fee_per_unit(self.gold, want_count);
         if fee.is_none() && have == EXALTED {
             warnings.push(
                 "Nie ustaliłem opłaty w goldzie za sztukę. Wpisz w grze ilość co najmniej 10 i powtórz odczyt albo podaj opłatę ręcznie."
@@ -102,9 +119,10 @@ impl RawReading {
         Ok(Reading {
             want,
             have,
-            ratio,
+            ratio: Some(ratio),
             market_ratio: self.market_ratio,
             fee,
+            player_gold: self.player_gold,
             warnings,
         })
     }
@@ -113,10 +131,12 @@ impl RawReading {
 impl Reading {
     /// Kurs zapisany tak jak w grze: „1 : 600” albo „16,03 : 1”.
     pub fn ratio_text(&self) -> String {
-        if self.ratio < Fraction::from_integer(1) {
-            format!("1 : {}", exact_text(self.ratio.recip()))
-        } else {
-            format!("{} : 1", exact_text(self.ratio))
+        match self.ratio {
+            None => "brak ofert".into(),
+            Some(ratio) if ratio < Fraction::from_integer(1) => {
+                format!("1 : {}", exact_text(ratio.recip()))
+            }
+            Some(ratio) => format!("{} : 1", exact_text(ratio)),
         }
     }
 
@@ -142,7 +162,7 @@ impl Reading {
             (item, EXALTED) if is_item(item) => Ok(Update {
                 item: Some(self.want.clone()),
                 field: ItemCostEx,
-                value: self.ratio.recip(),
+                value: self.ratio.map(|r| r.recip()),
                 item_fee: self.fee,
             }),
             (EXALTED, item) if is_item(item) => Ok(sale(ItemSellsEx)),
@@ -153,6 +173,11 @@ impl Reading {
             )),
         }
     }
+}
+
+fn fee_per_unit(gold: Option<u64>, count: Option<u64>) -> Option<u64> {
+    let (gold, count) = (gold?, count?);
+    (count > 0 && gold > 0 && gold % count == 0).then(|| gold / count)
 }
 
 /// OCR nie widzi samotnej cyfry, więc ilość „I want” poniżej 10 wynika z „I have” i kursu.
@@ -178,11 +203,25 @@ pub fn parse_count(text: &str) -> Option<u64> {
     valid.then(|| digits.parse().ok()).flatten()
 }
 
+/// Gold w ekwipunku, np. `46.627`. Pełne grupy po trzy cyfry wykrywają zgubioną cyfrę.
+pub fn parse_player_gold(text: &str) -> Option<u64> {
+    let groups: Vec<&str> = text.trim().split(['.', ',', ' ', '\u{a0}']).collect();
+    let valid = groups.iter().enumerate().all(|(i, group)| {
+        group.bytes().all(|b| b.is_ascii_digit())
+            && (group.len() == 3 || i == 0 && (1..=2).contains(&group.len()))
+    });
+    valid.then(|| groups.concat().parse().ok()).flatten()
+}
+
 /// Gra pisze kursy z kropką, np. `16.03 : 1`. Przecinek byłby niejednoznaczny, więc odpada.
 pub fn parse_ratio(text: &str) -> Option<Fraction> {
     (text.matches(':').count() == 1 && !text.contains([',', '/']))
         .then(|| parse_positive(text).ok())
         .flatten()
+}
+
+pub fn is_no_stock(text: &str) -> bool {
+    similarity(&simplify(text), &simplify("No Stock")) >= MIN_SIMILARITY
 }
 
 fn within_percent(a: Fraction, b: Fraction, percent: i128) -> bool {
@@ -308,6 +347,21 @@ mod tests {
     }
 
     #[test]
+    fn player_gold_needs_complete_groups() {
+        for (text, gold) in [
+            ("46.627", 46_627),
+            ("1,234 567", 1_234_567),
+            ("0", 0),
+            ("850", 850),
+        ] {
+            assert_eq!(parse_player_gold(text), Some(gold), "{text}");
+        }
+        for text in ["", "46.62", "46.6271", "46627", ".627", "46.627 x"] {
+            assert_eq!(parse_player_gold(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn buying_item_inverts_ratio_and_computes_fee() {
         let mut raw = raw("Regal Orb", EXALTED, "1 : 30");
         raw.want_count = Some(100);
@@ -315,7 +369,7 @@ mod tests {
         let update = raw.interpret(&NAMES).unwrap().update().unwrap();
         assert_eq!(update.item.as_deref(), Some("Regal Orb"));
         assert_eq!(update.field, PriceField::ItemCostEx);
-        assert_eq!(update.value, Fraction::from_integer(30));
+        assert_eq!(update.value, Some(Fraction::from_integer(30)));
         assert_eq!(update.item_fee, Some(200));
     }
 
@@ -369,7 +423,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 (update.field, update.value),
-                (field, Fraction::from_integer(2))
+                (field, Some(Fraction::from_integer(2)))
             );
         }
         for (want, have) in [(DIVINE, EXALTED), ("Regal Orb", DIVINE), (CHAOS, DIVINE)] {
@@ -380,6 +434,23 @@ mod tests {
                     .update()
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn no_stock_ignores_order_ratio_and_clears_price() {
+        assert!(is_no_stock("No Stock") && is_no_stock("No Stcck"));
+        assert!(!is_no_stock("") && !is_no_stock("372 : 1"));
+        for (want, have) in [
+            (DIVINE, "Regal Orb"),
+            ("Regal Orb", EXALTED),
+            (EXALTED, DIVINE),
+        ] {
+            let mut raw = raw(want, have, "1 : 1");
+            raw.no_stock = true;
+            let reading = raw.interpret(&NAMES).unwrap();
+            assert_eq!((reading.ratio, reading.warnings.len()), (None, 1));
+            assert_eq!(reading.update().unwrap().value, None);
         }
     }
 

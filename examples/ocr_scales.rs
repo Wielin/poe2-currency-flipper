@@ -1,5 +1,5 @@
 //! Odporność OCR: ten sam zrzut w różnych rozdzielczościach.
-use poe2_flipper::{config::Config, market::ItemNames, ocr::Reader, rate::exact_text};
+use poe2_flipper::{config::Config, market::ItemNames, ocr::Reader};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::parse(&std::fs::read_to_string("config.toml")?)?;
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "{height}: {} -> {} {} opłata {:?} {:?}",
                     r.have,
                     r.want,
-                    exact_text(r.ratio),
+                    r.ratio_text(),
                     r.fee,
                     r.warnings
                 ),

@@ -6,7 +6,9 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::core::{HSTRING, Result as WinResult};
 
-use crate::reading::{RawReading, Reading, majority, parse_count, parse_ratio};
+use crate::reading::{
+    RawReading, Reading, is_no_stock, majority, parse_count, parse_player_gold, parse_ratio,
+};
 
 const REFERENCE_HEIGHT: f32 = 1080.0;
 const SCALES: [u32; 5] = [2, 3, 4, 5, 6];
@@ -37,6 +39,9 @@ const HAVE_COUNT: Field = field(55.0, -93.0, 72.0, 28.0);
 const HAVE_NAME: Field = field(181.0, -100.0, 160.0, 42.0);
 const MARKET_RATIO: Field = field(-97.0, -135.0, 200.0, 22.0);
 const GOLD: Field = field(-15.0, -42.0, 110.0, 22.0);
+
+/// Gold w panelu ekwipunku. Panel trzyma się prawej krawędzi, więc `x` liczy się od niej.
+const PLAYER_GOLD: Field = field(-618.0, 866.0, 74.0, 28.0);
 
 pub struct Reader {
     engine: OcrEngine,
@@ -80,9 +85,20 @@ impl Reader {
             have_names: name(HAVE_NAME)?,
             order_ratio: ratio(ORDER_RATIO)?,
             market_ratio: ratio(MARKET_RATIO)?,
+            no_stock: self
+                .voted(image, anchor, MARKET_RATIO, |t| {
+                    is_no_stock(t).then_some(())
+                })?
+                .is_some(),
             want_count: count(WANT_COUNT)?,
             have_count: count(HAVE_COUNT)?,
             gold: count(GOLD)?,
+            player_gold: self.voted(
+                image,
+                (image.width() as f32, 0.0),
+                PLAYER_GOLD,
+                parse_player_gold,
+            )?,
         })
     }
 

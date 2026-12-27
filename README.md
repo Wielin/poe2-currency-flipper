@@ -21,6 +21,10 @@ Testy: `cargo test`. Program czyta `config.toml` z folderu projektu, a dane zapi
 4. Przy otwartym oknie giełdy naciśnij **F9**. Zrób osobny odczyt dla kupna (chcesz X, masz Exalted), sprzedaży (chcesz Divine lub Chaos, masz X) i kursu Divine/Chaos na Exalted.
 5. Zatwierdź odczyt klawiszem **F10** albo odrzuć go klawiszem **F8**, bez wychodzenia z gry. Przy kilku odczytach skróty dotyczą pierwszego z listy. Możesz też użyć przycisków w programie. Nic nie zmienia danych bez zatwierdzenia.
 
+Gdy giełda pokazuje „No Stock”, odczyt ma napis „brak ofert”, a jego zatwierdzenie czyści zapisany kurs dla tego kierunku.
+
+Jeśli przy odczycie masz otwarty ekwipunek, program odczyta też Twój gold, a zatwierdzenie wpisze go jako budżet golda. Przy zamkniętym ekwipunku budżet się nie zmienia.
+
 Skróty zmienisz w `config.toml`, w sekcji `[ocr]`.
 
 Przy kupnie wpisz w grze ilość, wtedy opłata w goldzie za sztukę policzy się sama. Wszystko możesz też wpisać ręcznie: `0,11`, `11/100` albo `11:100`.
