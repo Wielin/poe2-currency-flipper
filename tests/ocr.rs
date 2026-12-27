@@ -67,6 +67,18 @@ fn reads_single_item_purchase() {
     );
 }
 
+/// OCR z Windows sam nie widzi kursu „1 : 7”, bo pomija pojedyncze znaki.
+#[test]
+fn reads_single_digit_ratio() {
+    let reading = read("single_digits.png");
+    assert_eq!(reading.want, "Chaos Orb");
+    assert_eq!(reading.have, "Greater Body Rune");
+    assert_eq!(reading.ratio, Some(Fraction::new(1, 7)));
+    assert_eq!(reading.market_ratio, Some(Fraction::new(1, 7)));
+    assert_eq!(reading.player_gold, Some(46_627));
+    assert!(reading.warnings.is_empty(), "{:?}", reading.warnings);
+}
+
 #[test]
 fn reads_no_stock_screenshot() {
     let reading = read("no_stock.png");

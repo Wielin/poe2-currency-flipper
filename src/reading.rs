@@ -224,6 +224,16 @@ pub fn is_no_stock(text: &str) -> bool {
     similarity(&simplify(text), &simplify("No Stock")) >= MIN_SIMILARITY
 }
 
+/// Kurs „a : b” z powtórzonych cyfr „abab”. Niezgodne powtórzenie oznacza pomyłkę OCR.
+pub fn parse_repeated_digits(text: &str) -> Option<Fraction> {
+    match text.trim().as_bytes() {
+        [a @ b'1'..=b'9', b @ b'1'..=b'9', c, d] if (a, b) == (c, d) => {
+            Some(Fraction::new((a - b'0').into(), (b - b'0').into()))
+        }
+        _ => None,
+    }
+}
+
 fn within_percent(a: Fraction, b: Fraction, percent: i128) -> bool {
     let difference = if a > b { a - b } else { b - a };
     difference * 100 <= b * percent
@@ -358,6 +368,14 @@ mod tests {
         }
         for text in ["", "46.62", "46.6271", "46627", ".627", "46.627 x"] {
             assert_eq!(parse_player_gold(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn repeated_digits_must_agree() {
+        assert_eq!(parse_repeated_digits("1717"), Some(Fraction::new(1, 7)));
+        for text in ["", "17", "1711", "0101", "1010", "171717", "l7l7"] {
+            assert_eq!(parse_repeated_digits(text), None, "{text}");
         }
     }
 
