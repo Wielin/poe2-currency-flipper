@@ -39,6 +39,8 @@ fn key(field: PriceField) -> &'static str {
 enum Message {
     Hours(Result<Vec<Hour>, String>),
     Reading(Result<Reading, String>),
+    /// Skrót: `true` zatwierdza, `false` odrzuca najstarszy oczekujący odczyt.
+    Decision(bool),
 }
 
 /// Pole formularza powiązane z ostatnim zapisem w bazie.
@@ -138,9 +140,11 @@ impl FlipperApp {
         let store = Store::open(&data_dir.join("flipper.db"))
             .map_err(|e| format!("Nie mogę otworzyć bazy danych: {e}"))?;
         let mut app = Self::with_store(config, data_dir, store);
-        match register_hotkey(&app.config, &app.names, app.sender.clone(), ctx.clone()) {
-            Ok(manager) => app._hotkeys = Some(manager),
-            Err(message) => app.status = Some(message),
+        let (manager, errors) =
+            register_hotkeys(&app.config, &app.names, app.sender.clone(), ctx.clone());
+        app._hotkeys = manager;
+        if !errors.is_empty() {
+            app.status = Some(errors.join("\n"));
         }
         Ok(app)
     }
@@ -238,7 +242,25 @@ impl FlipperApp {
                     self.readings.push(reading);
                 }
                 Message::Reading(Err(message)) => self.status = Some(message),
+                Message::Decision(accepted) => self.decide(0, accepted),
             }
+        }
+    }
+
+    /// Odczyt, którego nie da się zatwierdzić, zostaje na liście.
+    fn decide(&mut self, index: usize, accepted: bool) {
+        let Some(reading) = self.readings.get(index) else {
+            self.status = Some("Brak odczytu do zatwierdzenia lub odrzucenia.".into());
+            return;
+        };
+        if accepted && let Err(message) = reading.update() {
+            self.status = Some(message);
+            return;
+        }
+        self.status = None;
+        let reading = self.readings.remove(index);
+        if accepted {
+            self.apply(&reading);
         }
     }
 
@@ -407,6 +429,7 @@ impl FlipperApp {
 
     fn pending_readings(&mut self, ui: &mut Ui) {
         let mut decision = None;
+        let ocr = &self.config.ocr;
         for (index, reading) in self.readings.iter().enumerate() {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -420,14 +443,21 @@ impl FlipperApp {
                     if let Some(fee) = reading.fee {
                         ui.label(format!("opłata {fee} golda/szt."));
                     }
+                    // Skróty dotyczą zawsze pierwszego odczytu, więc tylko on ma je na przyciskach.
+                    let label = |text: &str, hotkey: &str| match index {
+                        0 => format!("{text} ({hotkey})"),
+                        _ => text.to_owned(),
+                    };
+                    let approve = label("Zatwierdź", &ocr.approve_hotkey);
+                    let reject = label("Odrzuć", &ocr.reject_hotkey);
                     let supported = reading.update().is_ok();
                     if ui
-                        .add_enabled(supported, egui::Button::new("Zatwierdź"))
+                        .add_enabled(supported, egui::Button::new(approve))
                         .clicked()
                     {
                         decision = Some((index, true));
                     }
-                    if ui.button("Odrzuć").clicked() {
+                    if ui.button(reject).clicked() {
                         decision = Some((index, false));
                     }
                 });
@@ -442,10 +472,7 @@ impl FlipperApp {
             });
         }
         if let Some((index, accepted)) = decision {
-            let reading = self.readings.remove(index);
-            if accepted {
-                self.apply(&reading);
-            }
+            self.decide(index, accepted);
         }
     }
 
@@ -561,8 +588,10 @@ impl FlipperApp {
                 ui.colored_label(WARNING, status);
             }
             ui.weak(format!(
-                "{}: jeden odczyt okna giełdy. This product isn't affiliated with or endorsed by Grinding Gear Games in any way.",
-                self.config.ocr.hotkey
+                "{}: jeden odczyt okna giełdy, {}: zatwierdź, {}: odrzuć. This product isn't affiliated with or endorsed by Grinding Gear Games in any way.",
+                self.config.ocr.hotkey,
+                self.config.ocr.approve_hotkey,
+                self.config.ocr.reject_hotkey
             ));
         });
         egui::Panel::left("items")
@@ -580,26 +609,49 @@ impl FlipperApp {
     }
 }
 
-/// Jedno naciśnięcie skrótu to dokładnie jeden zrzut; przytrzymanie klawisza go nie powtarza.
-fn register_hotkey(
+/// Rejestruje globalne skróty. Zajęty skrót nie blokuje pozostałych; błędy trafiają do listy.
+/// Jedno naciśnięcie to dokładnie jedna akcja; przytrzymanie klawisza jej nie powtarza.
+fn register_hotkeys(
     config: &Config,
     names: &ItemNames,
     sender: Sender<Message>,
     ctx: egui::Context,
-) -> Result<GlobalHotKeyManager, String> {
+) -> (Option<GlobalHotKeyManager>, Vec<String>) {
     let ocr_config = config.ocr.clone();
-    let hotkey: HotKey = ocr_config
-        .hotkey
-        .parse()
-        .map_err(|e| format!("Nieprawidłowy skrót w config.toml: {e}"))?;
-    let failed = |e| format!("Skrót {} jest niedostępny: {e}", ocr_config.hotkey);
-    let manager = GlobalHotKeyManager::new().map_err(failed)?;
-    manager.register(hotkey).map_err(failed)?;
+    let manager = match GlobalHotKeyManager::new() {
+        Ok(manager) => manager,
+        Err(e) => return (None, vec![format!("Skróty są niedostępne: {e}")]),
+    };
+    let mut errors = Vec::new();
+    let mut register = |text: &str| -> Option<u32> {
+        let result = text
+            .parse::<HotKey>()
+            .map_err(|e| format!("Nieprawidłowy skrót {text} w config.toml: {e}"))
+            .and_then(|hotkey| {
+                manager
+                    .register(hotkey)
+                    .map(|()| hotkey.id())
+                    .map_err(|e| format!("Skrót {text} jest niedostępny: {e}"))
+            });
+        result.map_err(|e| errors.push(e)).ok()
+    };
+    let read = register(&ocr_config.hotkey);
+    let approve = register(&ocr_config.approve_hotkey);
+    let reject = register(&ocr_config.reject_hotkey);
 
     let names: Vec<String> = names.all().into_iter().map(str::to_owned).collect();
     let (title, languages) = (ocr_config.window_title, ocr_config.languages);
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-        if event.state() != HotKeyState::Pressed || event.id() != hotkey.id() {
+        if event.state() != HotKeyState::Pressed {
+            return;
+        }
+        let id = Some(event.id());
+        if id == approve || id == reject {
+            let _ = sender.send(Message::Decision(id == approve));
+            ctx.request_repaint();
+            return;
+        }
+        if id != read {
             return;
         }
         // Zrzut od razu, zanim okno się zmieni; wolniejszy OCR w osobnym wątku.
@@ -614,7 +666,7 @@ fn register_hotkey(
             ctx.request_repaint();
         });
     }));
-    Ok(manager)
+    (Some(manager), errors)
 }
 
 fn load(store: &Store, item: &str, input: &mut Input) {
@@ -925,7 +977,7 @@ mod tests {
         send(&harness, reading("Orb of Alchemy", "Exalted Orb", (1, 4)));
         harness.run();
         assert_eq!(harness.state().items, ["Regal Orb"]);
-        harness.get_by_label("Zatwierdź").click();
+        harness.get_by_label("Zatwierdź (F10)").click();
         harness.run();
         let form = harness.state().form.as_ref().unwrap();
         assert_eq!(form.item, "Orb of Alchemy");
@@ -936,10 +988,52 @@ mod tests {
 
         send(&harness, reading("Exalted Orb", "Divine Orb", (372, 1)));
         harness.run();
-        harness.get_by_label("Odrzuć").click();
+        harness.get_by_label("Odrzuć (F8)").click();
         harness.run();
         assert_eq!(harness.state().divine.text, "300");
         assert!(harness.state().readings.is_empty());
+    }
+
+    #[test]
+    fn hotkeys_decide_about_the_oldest_reading() {
+        let mut harness = harness(control_case);
+        let send = |harness: &mut Harness<'_, FlipperApp>, message| {
+            harness.state().sender.send(message).unwrap();
+            harness.run();
+        };
+        let alchemy = reading("Orb of Alchemy", "Exalted Orb", (1, 4));
+        let divine = reading("Exalted Orb", "Divine Orb", (372, 1));
+        send(&mut harness, Message::Reading(Ok(alchemy)));
+        send(&mut harness, Message::Reading(Ok(divine.clone())));
+        harness.get_by_label("Zatwierdź (F10)");
+        harness.get_by_label("Zatwierdź");
+
+        send(&mut harness, Message::Decision(true));
+        assert_eq!(
+            harness.state().form.as_ref().unwrap().item,
+            "Orb of Alchemy"
+        );
+        assert_eq!(harness.state().readings, [divine]);
+
+        send(&mut harness, Message::Decision(false));
+        assert!(harness.state().readings.is_empty());
+        assert_eq!(harness.state().divine.text, "300");
+
+        send(&mut harness, Message::Decision(true));
+        harness.get_by_label("Brak odczytu do zatwierdzenia lub odrzucenia.");
+    }
+
+    #[test]
+    fn approve_hotkey_keeps_unsupported_reading() {
+        let mut harness = harness(control_case);
+        let unsupported = reading("Orb of Alchemy", "Regal Orb", (1, 4));
+        let message = unsupported.update().unwrap_err();
+        for sent in [Message::Reading(Ok(unsupported)), Message::Decision(true)] {
+            harness.state().sender.send(sent).unwrap();
+        }
+        harness.run();
+        assert_eq!(harness.state().readings.len(), 1);
+        assert_eq!(harness.state().status, Some(message));
     }
 
     #[test]

@@ -19,7 +19,9 @@ Testy: `cargo test`. Program czyta `config.toml` z folderu projektu, a dane zapi
 2. Wpisz kontakt dla GGG i kliknij **Pobierz z API**. Adres trafia tylko do lokalnej bazy i do nagłówka zapytań do GGG, które tego wymaga.
 3. Kliknij przedmiot z listy top 5, po czym otwórz go w grze na giełdzie.
 4. Przy otwartym oknie giełdy naciśnij **F9**. Zrób osobny odczyt dla kupna (chcesz X, masz Exalted), sprzedaży (chcesz Divine lub Chaos, masz X) i kursu Divine/Chaos na Exalted.
-5. Wróć do programu i zatwierdź odczyty. Nic nie zmienia danych bez zatwierdzenia.
+5. Zatwierdź odczyt klawiszem **F10** albo odrzuć go klawiszem **F8**, bez wychodzenia z gry. Przy kilku odczytach skróty dotyczą pierwszego z listy. Możesz też użyć przycisków w programie. Nic nie zmienia danych bez zatwierdzenia.
+
+Skróty zmienisz w `config.toml`, w sekcji `[ocr]`.
 
 Przy kupnie wpisz w grze ilość, wtedy opłata w goldzie za sztukę policzy się sama. Wszystko możesz też wpisać ręcznie: `0,11`, `11/100` albo `11:100`.
 

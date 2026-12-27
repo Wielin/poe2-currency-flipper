@@ -23,8 +23,11 @@ volume_share_percent = 10
 stale_minutes = 30
 
 [ocr]
-# Skrót działa globalnie i nie dociera do gry. Przykłady: "F9", "ctrl+shift+KeyE".
+# Skróty działają globalnie i nie docierają do gry ani innych programów. Przykłady: "F9", "ctrl+shift+KeyE".
 hotkey = "F9"
+# Zatwierdza albo odrzuca pierwszy (najstarszy) odczyt z listy.
+approve_hotkey = "F10"
+reject_hotkey = "F8"
 window_title = "Path of Exile 2"
 # Języki OCR w kolejności prób; muszą być zainstalowane w Windows.
 languages = ["en-US", "pl"]

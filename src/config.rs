@@ -41,6 +41,8 @@ pub struct AppConfig {
 #[serde(deny_unknown_fields)]
 pub struct OcrConfig {
     pub hotkey: String,
+    pub approve_hotkey: String,
+    pub reject_hotkey: String,
     pub window_title: String,
     pub languages: Vec<String>,
 }
