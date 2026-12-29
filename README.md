@@ -23,6 +23,8 @@ Testy: `cargo test`. Program czyta `config.toml` z folderu projektu, a dane zapi
 
 Gdy giełda pokazuje „No Stock”, odczyt ma napis „brak ofert”, a jego zatwierdzenie czyści zapisany kurs dla tego kierunku.
 
+Kurs Divine i Chaos na Exalted pochodzi z górnego pola „Market Ratio”. Ceny przedmiotów pochodzą z kursu zlecenia, czyli z pola między ilościami. Gdy właściwego pola nie da się odczytać, program bierze drugie i pokazuje ostrzeżenie.
+
 Jeśli przy odczycie masz otwarty ekwipunek, program odczyta też Twój gold, a zatwierdzenie wpisze go jako budżet golda. Przy zamkniętym ekwipunku budżet się nie zmienia.
 
 Skróty zmienisz w `config.toml`, w sekcji `[ocr]`.

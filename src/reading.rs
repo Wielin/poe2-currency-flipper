@@ -87,30 +87,43 @@ impl RawReading {
                 ],
             });
         }
-        let ratio = self
-            .order_ratio
-            .or(self.market_ratio)
+        // Kurs zlecenia zależy od wpisanych ilości, więc wycena Divine i Chaos woli kurs rynkowy.
+        let is_rate = want == EXALTED && !is_item(&have);
+        let (preferred, fallback) = if is_rate {
+            (self.market_ratio, self.order_ratio)
+        } else {
+            (self.order_ratio, self.market_ratio)
+        };
+        let ratio = preferred
+            .or(fallback)
             .ok_or("Nie odczytałem kursu. Zrób odczyt jeszcze raz albo wpisz go ręcznie.")?;
 
         let mut warnings = Vec::new();
-        if self.order_ratio.is_none() {
-            warnings.push("Nie odczytałem kursu zlecenia, pokazuję kurs rynkowy.".into());
+        if preferred.is_none() {
+            let message = if is_rate {
+                "Nie odczytałem kursu rynkowego, pokazuję kurs zlecenia."
+            } else {
+                "Nie odczytałem kursu zlecenia, pokazuję kurs rynkowy."
+            };
+            warnings.push(message.into());
         }
+        // Ilości w oknie wynikają z kursu zlecenia, także gdy zapisujemy kurs rynkowy.
+        let order = self.order_ratio.unwrap_or(ratio);
         if let Some(market) = self.market_ratio
-            && !within_percent(ratio, market, 10)
+            && !within_percent(order, market, 10)
         {
             warnings.push("Kurs zlecenia odbiega od rynkowego o ponad 10%.".into());
         }
         if let (Some(want), Some(have)) = (self.want_count, self.have_count)
             // Przy małych ilościach samo zaokrąglenie do całych sztuk psuje porównanie.
             && have >= 20
-            && !within_percent(Fraction::new(want.into(), have.into()), ratio, 10)
+            && !within_percent(Fraction::new(want.into(), have.into()), order, 10)
         {
             warnings.push("Ilości nie pasują do kursu. Sprawdź odczyt.".into());
         }
         let want_count = self
             .want_count
-            .or_else(|| small_count(self.have_count?, ratio));
+            .or_else(|| small_count(self.have_count?, order));
         let fee = fee_per_unit(self.gold, want_count);
         if fee.is_none() && !is_item(&have) && is_item(&want) {
             warnings.push(
@@ -501,6 +514,27 @@ mod tests {
             assert_eq!((reading.ratio, reading.warnings.len()), (None, 1));
             assert_eq!(reading.update().unwrap().value, None);
         }
+    }
+
+    #[test]
+    fn currency_rates_prefer_market_ratio() {
+        let ratio = |want, have, order, market| {
+            let mut raw = raw(want, have, order);
+            raw.market_ratio = parse_ratio(market);
+            let reading = raw.interpret(&NAMES).unwrap();
+            let warnings = reading.warnings.len();
+            (reading.update().unwrap().value.unwrap(), warnings)
+        };
+        let whole = Fraction::from_integer;
+        for have in [DIVINE, CHAOS] {
+            assert_eq!(ratio(EXALTED, have, "105 : 1", "100 : 1"), (whole(100), 0));
+            // Nieczytelny kurs zlecenia nie przeszkadza, a brak rynkowego daje ostrzeżenie.
+            assert_eq!(ratio(EXALTED, have, "", "100 : 1"), (whole(100), 0));
+            assert_eq!(ratio(EXALTED, have, "105 : 1", ""), (whole(105), 1));
+        }
+        // Ceny przedmiotów nadal biorą kurs zlecenia.
+        let item = ratio(EXALTED, "Regal Orb", "105 : 1", "100 : 1");
+        assert_eq!(item, (whole(105), 0));
     }
 
     #[test]
