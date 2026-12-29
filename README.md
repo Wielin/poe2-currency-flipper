@@ -15,10 +15,10 @@ Testy: `cargo test`. Program czyta `config.toml` z folderu projektu, a dane zapi
 
 ## Jak używać
 
-1. Wpisz budżet w Ex i w goldzie (puste pole golda oznacza brak limitu).
+1. Wpisz budżet w Ex, Divine lub Chaos oraz w goldzie. Program liczy trasy tylko od walut, w których masz budżet. Puste pole golda oznacza brak limitu.
 2. Wpisz kontakt dla GGG i kliknij **Pobierz z API**. Adres trafia tylko do lokalnej bazy i do nagłówka zapytań do GGG, które tego wymaga.
 3. Kliknij przedmiot z listy top 5, po czym otwórz go w grze na giełdzie.
-4. Przy otwartym oknie giełdy naciśnij **F9**. Zrób osobny odczyt dla kupna (chcesz X, masz Exalted), sprzedaży (chcesz Divine lub Chaos, masz X) i kursu Divine/Chaos na Exalted.
+4. Przy otwartym oknie giełdy naciśnij **F9**. Zrób osobny odczyt dla kupna (chcesz X, masz Exalted, Divine lub Chaos), sprzedaży (chcesz Exalted, Divine lub Chaos, masz X) i kursu Divine/Chaos na Exalted.
 5. Zatwierdź odczyt klawiszem **F10** albo odrzuć go klawiszem **F8**, bez wychodzenia z gry. Przy kilku odczytach skróty dotyczą pierwszego z listy. Możesz też użyć przycisków w programie. Nic nie zmienia danych bez zatwierdzenia.
 
 Gdy giełda pokazuje „No Stock”, odczyt ma napis „brak ofert”, a jego zatwierdzenie czyści zapisany kurs dla tego kierunku.
@@ -32,13 +32,16 @@ Przy kupnie wpisz w grze ilość, wtedy opłata w goldzie za sztukę policzy si�
 ## Co oznaczają wyniki
 
 - Trasy są posortowane po zysku na 100 tys. golda. Stratne mają napis **STRATA**.
-- „Bez powrotu na Ex” to wariant, w którym zostajesz w Divine lub Chaos. Zysk jest wtedy tylko wyceną.
-- Program kupuje tylko tyle sztuk, ile da się w całości sprzedać. Reszta Ex zostaje jako „niewydane”.
+- „Bez powrotu na Ex” to wariant, w którym zostajesz w Divine lub Chaos innym niż waluta startowa. Zysk jest wtedy tylko wyceną.
+- Zysk jest zawsze w Ex. Przy zakupie za Divine lub Chaos wydana waluta jest wyceniana po kursie z górnego paska, więc musi on być podany.
+- Budżety są niezależne: każda trasa korzysta tylko ze swojej waluty startowej, a limit golda dotyczy każdej trasy osobno.
+- Program kupuje tylko tyle sztuk, ile da się w całości sprzedać. Reszta waluty zostaje jako „niewydane”.
 
 ## Top 5: ograniczenia
 
 - API GGG pokazuje tylko zakończone godziny, a ranking bierze medianę z sześciu, więc aktualna cena może być inna.
 - To średnie z transakcji, a nie oferty, które na pewno dostaniesz.
+- Ranking zakłada zakup za Ex.
 - Opłat w goldzie za przedmioty nie ma w API, dlatego ranking ich nie uwzględnia.
 - Każda godzina zawiera najwyżej 5000 rynków, więc czegoś może w niej brakować.
 - Ranking pomija przedmioty z małym obrotem, z marżą powyżej 100% i takie, które w którejkolwiek godzinie były stratne. Progi są w `config.toml`.

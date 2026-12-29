@@ -39,6 +39,8 @@ pub struct Reading {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PriceField {
     ItemCostEx,
+    ItemCostDivine,
+    ItemCostChaos,
     ItemSellsEx,
     ItemSellsDivine,
     ItemSellsChaos,
@@ -110,7 +112,7 @@ impl RawReading {
             .want_count
             .or_else(|| small_count(self.have_count?, ratio));
         let fee = fee_per_unit(self.gold, want_count);
-        if fee.is_none() && have == EXALTED {
+        if fee.is_none() && !is_item(&have) && is_item(&want) {
             warnings.push(
                 "Nie ustaliłem opłaty w goldzie za sztukę. Wpisz w grze ilość co najmniej 10 i powtórz odczyt albo podaj opłatę ręcznie."
                     .into(),
@@ -143,7 +145,12 @@ impl Reading {
     pub fn update(&self) -> Result<Update, String> {
         use PriceField::*;
         let (want, have) = (self.want.as_str(), self.have.as_str());
-        let is_item = |name: &str| ![EXALTED, CHAOS, DIVINE].contains(&name);
+        let purchase = |field| Update {
+            item: Some(self.want.clone()),
+            field,
+            value: self.ratio.map(|r| r.recip()),
+            item_fee: self.fee,
+        };
         let sale = |field| Update {
             item: Some(self.have.clone()),
             field,
@@ -159,12 +166,9 @@ impl Reading {
         match (want, have) {
             (EXALTED, DIVINE) => Ok(rate(DivineSellsEx)),
             (EXALTED, CHAOS) => Ok(rate(ChaosSellsEx)),
-            (item, EXALTED) if is_item(item) => Ok(Update {
-                item: Some(self.want.clone()),
-                field: ItemCostEx,
-                value: self.ratio.map(|r| r.recip()),
-                item_fee: self.fee,
-            }),
+            (item, EXALTED) if is_item(item) => Ok(purchase(ItemCostEx)),
+            (item, DIVINE) if is_item(item) => Ok(purchase(ItemCostDivine)),
+            (item, CHAOS) if is_item(item) => Ok(purchase(ItemCostChaos)),
             (EXALTED, item) if is_item(item) => Ok(sale(ItemSellsEx)),
             (DIVINE, item) if is_item(item) => Ok(sale(ItemSellsDivine)),
             (CHAOS, item) if is_item(item) => Ok(sale(ItemSellsChaos)),
@@ -173,6 +177,10 @@ impl Reading {
             )),
         }
     }
+}
+
+fn is_item(name: &str) -> bool {
+    ![EXALTED, CHAOS, DIVINE].contains(&name)
 }
 
 fn fee_per_unit(gold: Option<u64>, count: Option<u64>) -> Option<u64> {
@@ -392,6 +400,25 @@ mod tests {
     }
 
     #[test]
+    fn buys_items_for_divine_and_chaos() {
+        for (have, field) in [
+            (DIVINE, PriceField::ItemCostDivine),
+            (CHAOS, PriceField::ItemCostChaos),
+        ] {
+            let mut raw = raw("Regal Orb", have, "4 : 1");
+            raw.want_count = Some(100);
+            raw.gold = Some(20_000);
+            let reading = raw.interpret(&NAMES).unwrap();
+            assert!(reading.warnings.is_empty());
+            let update = reading.update().unwrap();
+            assert_eq!(update.item.as_deref(), Some("Regal Orb"));
+            assert_eq!(update.field, field);
+            assert_eq!(update.value, Some(Fraction::new(1, 4)));
+            assert_eq!(update.item_fee, Some(200));
+        }
+    }
+
+    #[test]
     fn derives_single_digit_count_from_ratio() {
         assert_eq!(small_count(600, Fraction::new(1, 600)), Some(1));
         assert_eq!(small_count(226, Fraction::new(100, 7533)), Some(3));
@@ -444,7 +471,11 @@ mod tests {
                 (field, Some(Fraction::from_integer(2)))
             );
         }
-        for (want, have) in [(DIVINE, EXALTED), ("Regal Orb", DIVINE), (CHAOS, DIVINE)] {
+        for (want, have) in [
+            (DIVINE, EXALTED),
+            ("Regal Orb", "Medved's Saga"),
+            (CHAOS, DIVINE),
+        ] {
             assert!(
                 raw(want, have, "2 : 1")
                     .interpret(&NAMES)

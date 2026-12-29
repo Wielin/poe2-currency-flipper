@@ -16,6 +16,9 @@ pub enum Currency {
 pub struct Prices {
     /// Ile Ex płacisz za 1 X.
     pub item_cost_ex: Option<Fraction>,
+    /// Ile Divine / Chaos płacisz za 1 X.
+    pub item_cost_divine: Option<Fraction>,
+    pub item_cost_chaos: Option<Fraction>,
     /// Ile dostajesz za 1 X.
     pub item_sells_ex: Option<Fraction>,
     pub item_sells_divine: Option<Fraction>,
@@ -25,9 +28,13 @@ pub struct Prices {
     pub chaos_sells_ex: Option<Fraction>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Budżety walut są niezależne: każda trasa korzysta tylko z budżetu swojej waluty startowej.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Budget {
-    pub exalted: u64,
+    /// `None` oznacza, że od tej waluty nie zaczynasz.
+    pub exalted: Option<u64>,
+    pub divine: Option<u64>,
+    pub chaos: Option<u64>,
     /// `None` oznacza brak limitu.
     pub gold: Option<u64>,
 }
@@ -44,25 +51,28 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteResult {
     pub steps: Vec<Step>,
-    /// `false`: zostajesz w Divine/Chaos, a zysk jest tylko wyceną.
+    /// `false`: nie wracasz ani na Ex, ani na walutę startową, a zysk jest tylko wyceną.
     pub realized: bool,
-    pub spent_ex: i128,
-    pub unspent_ex: i128,
+    pub start: Currency,
+    /// Ilości w walucie startowej.
+    pub spent: i128,
+    pub unspent: i128,
+    pub spent_value_ex: Fraction,
     pub final_value_ex: Fraction,
     pub gold: i128,
 }
 
 impl RouteResult {
     pub fn is_empty(&self) -> bool {
-        self.spent_ex == 0
+        self.spent == 0
     }
 
     pub fn profit_ex(&self) -> Fraction {
-        self.final_value_ex - self.spent_ex
+        self.final_value_ex - self.spent_value_ex
     }
 
     pub fn profit_percent(&self) -> Option<Fraction> {
-        (self.spent_ex > 0).then(|| self.profit_ex() * 100 / self.spent_ex)
+        (!self.is_empty()).then(|| self.profit_ex() * 100 / self.spent_value_ex)
     }
 
     pub fn profit_per_100k_gold(&self) -> Option<Fraction> {
@@ -92,45 +102,72 @@ struct Leg {
     fee: i128,
 }
 
-/// Liczy wszystkie trasy, dla których podano kursy. Najlepsze na 100 tys. golda są pierwsze.
+/// Liczy wszystkie trasy, dla których podano kursy i budżet waluty startowej.
+/// Najlepsze na 100 tys. golda są pierwsze.
 pub fn evaluate(prices: &Prices, item_fee: u64, fees: &Fees, budget: Budget) -> Vec<RouteResult> {
-    let Some(cost) = prices.item_cost_ex else {
-        return Vec::new();
-    };
+    use Currency::*;
+    let one = Some(Fraction::from_integer(1));
     let leg = |from, to, rate, fee: u64| Leg {
         from,
         to,
         rate,
         fee: fee.into(),
     };
-    let buy = leg(Currency::Exalted, Currency::Item, cost.recip(), item_fee);
-    let mut results = Vec::new();
-
-    for (currency, sells, back, fee) in [
+    let starts = [
+        (Exalted, prices.item_cost_ex, one, budget.exalted),
         (
-            Currency::Divine,
+            Divine,
+            prices.item_cost_divine,
+            prices.divine_sells_ex,
+            budget.divine,
+        ),
+        (
+            Chaos,
+            prices.item_cost_chaos,
+            prices.chaos_sells_ex,
+            budget.chaos,
+        ),
+    ];
+    let sales = [
+        (
+            Divine,
             prices.item_sells_divine,
             prices.divine_sells_ex,
             fees.divine,
         ),
         (
-            Currency::Chaos,
+            Chaos,
             prices.item_sells_chaos,
             prices.chaos_sells_ex,
             fees.chaos,
         ),
-    ] {
-        let (Some(sells), Some(back)) = (sells, back) else {
+        (Exalted, prices.item_sells_ex, one, fees.exalted),
+    ];
+
+    let mut results = Vec::new();
+    for (start, cost, start_value, limit) in starts {
+        let (Some(cost), Some(start_value), Some(limit)) = (cost, start_value, limit) else {
             continue;
         };
-        let sell = leg(Currency::Item, currency, sells, fee);
-        let close = leg(currency, Currency::Exalted, back, fees.exalted);
-        results.push(solve(&[buy, sell, close], None, budget));
-        results.push(solve(&[buy, sell], Some(back), budget));
-    }
-    if let Some(sells) = prices.item_sells_ex {
-        let sell = leg(Currency::Item, Currency::Exalted, sells, fees.exalted);
-        results.push(solve(&[buy, sell], None, budget));
+        let funds = Funds {
+            limit: limit.into(),
+            value_ex: start_value,
+            gold: budget.gold.map(i128::from),
+        };
+        let buy = leg(start, Item, cost.recip(), item_fee);
+        for (target, sells, value, fee) in sales {
+            let (Some(sells), Some(value)) = (sells, value) else {
+                continue;
+            };
+            let sell = leg(Item, target, sells, fee);
+            let returned = target == Exalted || target == start;
+            results.push(solve(&[buy, sell], value, returned, funds));
+            if !returned {
+                let close = leg(target, Exalted, value, fees.exalted);
+                let one = Fraction::from_integer(1);
+                results.push(solve(&[buy, sell, close], one, true, funds));
+            }
+        }
     }
 
     results.sort_by(compare);
@@ -144,14 +181,19 @@ fn compare(a: &RouteResult, b: &RouteResult) -> Ordering {
         .then_with(|| b.profit_ex().cmp(&a.profit_ex()))
 }
 
-/// Gold nie maleje wraz z kwotą w Ex, więc największą kwotę znajduje wyszukiwanie binarne.
-fn solve(legs: &[Leg], valuation: Option<Fraction>, budget: Budget) -> RouteResult {
-    let limit = i128::from(budget.exalted);
-    let fits = |steps: &[Step]| {
-        budget
-            .gold
-            .is_none_or(|gold| total_gold(steps) <= i128::from(gold))
-    };
+/// Czym dysponuje trasa: waluta startowa, jej wartość w Ex za sztukę i gold.
+#[derive(Debug, Clone, Copy)]
+struct Funds {
+    limit: i128,
+    value_ex: Fraction,
+    gold: Option<i128>,
+}
+
+/// Gold nie maleje wraz z wydaną kwotą, więc największą kwotę znajduje wyszukiwanie binarne.
+/// `valuation` to wartość w Ex jednej sztuki waluty końcowej.
+fn solve(legs: &[Leg], valuation: Fraction, realized: bool, funds: Funds) -> RouteResult {
+    let limit = funds.limit;
+    let fits = |steps: &[Step]| funds.gold.is_none_or(|gold| total_gold(steps) <= gold);
 
     let mut best = plan(legs, limit);
     if !fits(&best) {
@@ -170,10 +212,12 @@ fn solve(legs: &[Leg], valuation: Option<Fraction>, budget: Budget) -> RouteResu
     let spent = best.first().map_or(0, |s| s.pay);
     let received = best.last().map_or(0, |s| s.receive);
     RouteResult {
-        realized: valuation.is_none(),
-        spent_ex: spent,
-        unspent_ex: limit - spent,
-        final_value_ex: valuation.unwrap_or(Fraction::from_integer(1)) * received,
+        realized,
+        start: legs[0].from,
+        spent,
+        unspent: limit - spent,
+        spent_value_ex: funds.value_ex * spent,
+        final_value_ex: valuation * received,
         gold: total_gold(&best),
         steps: best,
     }

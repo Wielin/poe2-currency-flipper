@@ -19,6 +19,8 @@ const WARNING: Color32 = Color32::from_rgb(235, 180, 80);
 const CURRENCY_RATES: &str = "";
 const FEE: &str = "fee";
 const BUDGET_EX: &str = "budget_ex";
+const BUDGET_DIVINE: &str = "budget_divine";
+const BUDGET_CHAOS: &str = "budget_chaos";
 const BUDGET_GOLD: &str = "budget_gold";
 const CONTACT: &str = "api_contact";
 const CONTACT_HELP: &str = "GGG wymaga, żeby program pytający ich API podawał kontakt do autora.\n\
@@ -28,6 +30,8 @@ const CONTACT_HELP: &str = "GGG wymaga, żeby program pytający ich API podawał
 fn key(field: PriceField) -> &'static str {
     match field {
         PriceField::ItemCostEx => "cost_ex",
+        PriceField::ItemCostDivine => "cost_divine",
+        PriceField::ItemCostChaos => "cost_chaos",
         PriceField::ItemSellsEx => "sells_ex",
         PriceField::ItemSellsDivine => "sells_divine",
         PriceField::ItemSellsChaos => "sells_chaos",
@@ -69,6 +73,8 @@ impl Input {
 struct Form {
     item: String,
     cost_ex: Input,
+    cost_divine: Input,
+    cost_chaos: Input,
     sells_divine: Input,
     sells_chaos: Input,
     sells_ex: Input,
@@ -80,6 +86,11 @@ impl Form {
         Self {
             item,
             cost_ex: Input::new("Kupno: ile Ex za 1 szt.", key(PriceField::ItemCostEx)),
+            cost_divine: Input::new(
+                "Kupno: ile Divine za 1 szt.",
+                key(PriceField::ItemCostDivine),
+            ),
+            cost_chaos: Input::new("Kupno: ile Chaos za 1 szt.", key(PriceField::ItemCostChaos)),
             sells_divine: Input::new(
                 "Sprzedaż: ile Divine za 1 szt.",
                 key(PriceField::ItemSellsDivine),
@@ -93,9 +104,11 @@ impl Form {
         }
     }
 
-    fn inputs(&mut self) -> [&mut Input; 5] {
+    fn inputs(&mut self) -> [&mut Input; 7] {
         [
             &mut self.cost_ex,
+            &mut self.cost_divine,
+            &mut self.cost_chaos,
             &mut self.sells_divine,
             &mut self.sells_chaos,
             &mut self.sells_ex,
@@ -114,6 +127,8 @@ pub struct FlipperApp {
     _hotkeys: Option<GlobalHotKeyManager>,
 
     budget_ex: String,
+    budget_divine: String,
+    budget_chaos: String,
     budget_gold: String,
     contact: String,
     divine: Input,
@@ -154,6 +169,8 @@ impl FlipperApp {
         let setting = |key| store.setting(key).ok().flatten().unwrap_or_default();
         let mut app = Self {
             budget_ex: setting(BUDGET_EX),
+            budget_divine: setting(BUDGET_DIVINE),
+            budget_chaos: setting(BUDGET_CHAOS),
             budget_gold: setting(BUDGET_GOLD),
             contact: setting(CONTACT),
             divine: Input::new("1 Divine =", key(PriceField::DivineSellsEx)),
@@ -298,15 +315,18 @@ impl FlipperApp {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (label, setting, hint) in [
                 ("Budżet Ex", BUDGET_EX, "np. 3000"),
+                ("Divine", BUDGET_DIVINE, "np. 10"),
+                ("Chaos", BUDGET_CHAOS, "np. 200"),
                 ("Budżet golda", BUDGET_GOLD, "bez limitu"),
             ] {
-                let text = if setting == BUDGET_EX {
-                    &mut self.budget_ex
-                } else {
-                    &mut self.budget_gold
+                let text = match setting {
+                    BUDGET_EX => &mut self.budget_ex,
+                    BUDGET_DIVINE => &mut self.budget_divine,
+                    BUDGET_CHAOS => &mut self.budget_chaos,
+                    _ => &mut self.budget_gold,
                 };
                 ui.label(label);
                 let field = ui.add(number_field(text).hint_text(hint));
@@ -536,17 +556,31 @@ impl FlipperApp {
         let Some(form) = &self.form else {
             return;
         };
-        let Some(exalted) = parse_count(&self.budget_ex) else {
-            ui.weak("Podaj budżet w Exalted.");
+        let texts = [
+            &self.budget_ex,
+            &self.budget_divine,
+            &self.budget_chaos,
+            &self.budget_gold,
+        ];
+        let budgets = texts.map(|text| parse_count(text));
+        if texts
+            .iter()
+            .zip(&budgets)
+            .any(|(text, budget)| !text.trim().is_empty() && budget.is_none())
+        {
+            ui.weak("Popraw budżet: tylko całe liczby.");
             return;
-        };
-        let gold = if self.budget_gold.trim().is_empty() {
-            None
-        } else if let Some(gold) = parse_count(&self.budget_gold) {
-            Some(gold)
-        } else {
-            ui.weak("Popraw budżet golda.");
+        }
+        let [exalted, divine, chaos, gold] = budgets;
+        if [exalted, divine, chaos].iter().all(Option::is_none) {
+            ui.weak("Podaj budżet w Ex, Divine lub Chaos.");
             return;
+        }
+        let budget = Budget {
+            exalted,
+            divine,
+            chaos,
+            gold,
         };
         let Some(fee) = parse_count(&form.fee.text) else {
             ui.weak("Podaj opłatę w goldzie za 1 szt. przedmiotu.");
@@ -554,16 +588,18 @@ impl FlipperApp {
         };
         let prices = Prices {
             item_cost_ex: form.cost_ex.price(),
+            item_cost_divine: form.cost_divine.price(),
+            item_cost_chaos: form.cost_chaos.price(),
             item_sells_ex: form.sells_ex.price(),
             item_sells_divine: form.sells_divine.price(),
             item_sells_chaos: form.sells_chaos.price(),
             divine_sells_ex: self.divine.price(),
             chaos_sells_ex: self.chaos.price(),
         };
-        let routes = evaluate(&prices, fee, &self.config.fees, Budget { exalted, gold });
+        let routes = evaluate(&prices, fee, &self.config.fees, budget);
         if routes.is_empty() {
             ui.weak(
-                "Podaj cenę kupna, co najmniej jedną cenę sprzedaży oraz kurs Divine lub Chaos.",
+                "Podaj cenę kupna w walucie, w której masz budżet, co najmniej jedną cenę sprzedaży oraz kurs Divine lub Chaos.",
             );
             return;
         }
@@ -796,7 +832,11 @@ fn route_card(ui: &mut Ui, index: usize, route: &RouteResult, item: &str) {
             ui.separator();
             ui.label(format!("gold razem: {}", grouped(route.gold)));
             ui.separator();
-            ui.label(format!("niewydane: {} Ex", grouped(route.unspent_ex)));
+            ui.label(format!(
+                "niewydane: {} {}",
+                grouped(route.unspent),
+                currency_name(route.start, item)
+            ));
         });
         egui::Grid::new(("steps", index))
             .spacing([18.0, 3.0])
@@ -928,7 +968,14 @@ mod tests {
                 harness.set_size(egui::vec2(width, 780.0));
                 harness.run();
                 let mut rects = Vec::new();
-                for label in ["Budżet Ex", "Budżet golda", "1 Divine =", "1 Chaos ="] {
+                for label in [
+                    "Budżet Ex",
+                    "Divine",
+                    "Chaos",
+                    "Budżet golda",
+                    "1 Divine =",
+                    "1 Chaos =",
+                ] {
                     rects.extend(harness.query_all_by_label(label).map(|n| (label, n.rect())));
                 }
                 rects.extend(
@@ -1040,6 +1087,25 @@ mod tests {
         assert_eq!(parse_count(&harness.state().budget_gold), Some(46_627));
         let saved = harness.state().store.setting(BUDGET_GOLD).unwrap();
         assert_eq!(saved.as_deref(), Some("46 627"));
+    }
+
+    #[test]
+    fn approved_chaos_purchase_starts_a_route_from_chaos() {
+        let mut harness = harness(|store| {
+            store.set_setting(BUDGET_CHAOS, "200").unwrap();
+            store.save_quote("", "chaos_sells_ex", "16").unwrap();
+            store.save_quote("Regal Orb", "sells_ex", "40").unwrap();
+        });
+        let bought = reading("Regal Orb", "Chaos Orb", (1, 2));
+        for message in [Message::Reading(Ok(bought)), Message::Decision(true)] {
+            harness.state().sender.send(message).unwrap();
+        }
+        harness.run();
+        assert_eq!(harness.state().form.as_ref().unwrap().cost_chaos.text, "2");
+        harness.get_by_label("1. Chaos > Regal Orb > Ex");
+        // 200 Chaos to 3200 Ex, a 100 szt. po 40 Ex to 4000 Ex.
+        harness.get_by_label("Zysk: +800,00 Ex (+25,00%)");
+        harness.get_by_label("niewydane: 0 Chaos");
     }
 
     #[test]
