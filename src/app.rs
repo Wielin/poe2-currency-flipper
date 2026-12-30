@@ -1,16 +1,19 @@
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Color32, RichText, Ui};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+use poe2_flipper::book::Book;
 use poe2_flipper::config::Config;
-use poe2_flipper::engine::{Budget, Currency, Prices, RouteResult, evaluate};
+use poe2_flipper::engine::{Budget, Currency, Prices, RouteResult, Step, evaluate};
 use poe2_flipper::market::{Candidate, Hour, ItemNames, rank};
 use poe2_flipper::rate::{Fraction, exact_text, format_fraction, parse_positive};
 use poe2_flipper::reading::{PriceField, Reading, parse_count};
 use poe2_flipper::store::{Quote, Store};
-use poe2_flipper::{api, capture, ocr};
+use poe2_flipper::{api, capture, ocr, scan};
 
 const GAIN: Color32 = Color32::from_rgb(110, 200, 120);
 const LOSS: Color32 = Color32::from_rgb(235, 105, 95);
@@ -40,6 +43,10 @@ fn key(field: PriceField) -> &'static str {
     }
 }
 
+fn offers_key(key: &str) -> String {
+    format!("{key}_offers")
+}
+
 enum Message {
     Hours(Result<Vec<Hour>, String>),
     Reading(Result<Reading, String>),
@@ -53,6 +60,8 @@ struct Input {
     key: &'static str,
     text: String,
     saved: Option<Quote>,
+    /// Oferty z ostatniego odczytu; ręczna zmiana kursu je kasuje.
+    offers: Option<Book>,
 }
 
 impl Input {
@@ -62,11 +71,15 @@ impl Input {
             key,
             text: String::new(),
             saved: None,
+            offers: None,
         }
     }
 
-    fn price(&self) -> Option<Fraction> {
-        parse_positive(&self.text).ok()
+    /// Bez listy ofert, albo gdy wpisany kurs do niej nie pasuje, zapas jest nieograniczony.
+    fn price(&self) -> Option<Book> {
+        let price = parse_positive(&self.text).ok()?;
+        let offers = self.offers.clone().filter(|o| o.best() == price);
+        Some(offers.unwrap_or_else(|| price.into()))
     }
 }
 
@@ -292,9 +305,15 @@ impl FlipperApp {
         let item = update.item.clone().unwrap_or_default();
         // Pusty zapis oznacza brak kursu, tak samo jak ręczne wyczyszczenie pola.
         let value = update.value.map(exact_text).unwrap_or_default();
+        let offers = update.offers.as_ref().map(Book::to_text);
+        let field = key(update.field);
         let result = self
             .store
-            .save_quote(&item, key(update.field), &value)
+            .save_quote(&item, field, &value)
+            .and_then(|()| {
+                let offers = offers.unwrap_or_default();
+                self.store.save_quote(&item, &offers_key(field), &offers)
+            })
             .and_then(|()| match update.item_fee {
                 Some(fee) => self.store.save_quote(&item, FEE, &fee.to_string()),
                 None => Ok(()),
@@ -467,6 +486,9 @@ impl FlipperApp {
                         reading.have,
                         reading.ratio_text()
                     ));
+                    if let Some(offers) = reading.update().ok().and_then(|u| u.offers) {
+                        ui.label(format!("oferty: {}", offers_text(&offers)));
+                    }
                     if let Some(fee) = reading.fee {
                         ui.label(format!("opłata {fee} golda/szt."));
                     }
@@ -532,7 +554,15 @@ impl FlipperApp {
                     let label = ui.label(input.label).id;
                     results.push(edit(ui, &self.store, &item, input, is_price, label));
                     if is_price {
-                        age(ui, input, stale);
+                        ui.horizontal(|ui| {
+                            age(ui, input, stale);
+                            if let Some(offers) = &input.offers
+                                && let Some(total) = offers.total()
+                            {
+                                ui.weak(format!("zapas: {}", grouped(total)))
+                                    .on_hover_text(offers_text(offers));
+                            }
+                        });
                     }
                     ui.end_row();
                 }
@@ -681,6 +711,9 @@ fn register_hotkeys(
             });
         result.map_err(|e| errors.push(e)).ok()
     };
+    // Drugie naciśnięcie w trakcie odczytu przestawiłoby kursor w złym momencie.
+    let busy = Arc::new(AtomicBool::new(false));
+    let open_trades = ocr_config.read_trades;
     let read = register(&ocr_config.hotkey);
     let approve = register(&ocr_config.approve_hotkey);
     let reject = register(&ocr_config.reject_hotkey);
@@ -697,22 +730,35 @@ fn register_hotkeys(
             ctx.request_repaint();
             return;
         }
-        if id != read {
+        if id != read || busy.swap(true, Ordering::AcqRel) {
             return;
         }
         // Zrzut od razu, zanim okno się zmieni; wolniejszy OCR w osobnym wątku.
-        let image = capture::foreground_window(&title);
+        let shot = capture::foreground_window(&title);
         let (sender, ctx) = (sender.clone(), ctx.clone());
         let (languages, names) = (languages.clone(), names.clone());
+        let (title, busy) = (title.clone(), Release(busy.clone()));
         std::thread::spawn(move || {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let reading =
-                image.and_then(|image| ocr::Reader::new(&languages)?.read(&image, &names));
+            let reading = shot.and_then(|shot| {
+                let reader = ocr::Reader::new(&languages)?;
+                scan::read(&reader, &shot, &title, &names, open_trades)
+            });
+            drop(busy);
             let _ = sender.send(Message::Reading(reading));
             ctx.request_repaint();
         });
     }));
     (Some(manager), errors)
+}
+
+/// Zwalnia blokadę odczytu, także gdy wątek się wywróci.
+struct Release(Arc<AtomicBool>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 fn load(store: &Store, item: &str, input: &mut Input) {
@@ -726,6 +772,11 @@ fn load(store: &Store, item: &str, input: &mut Input) {
         .as_ref()
         .map(|q| q.text.clone())
         .unwrap_or_default();
+    input.offers = store
+        .latest_quote(item, &offers_key(input.key))
+        .ok()
+        .flatten()
+        .and_then(|q| Book::parse(&q.text));
 }
 
 fn number_field(text: &mut String) -> egui::TextEdit<'_> {
@@ -764,6 +815,9 @@ fn edit(
         return Ok(false);
     }
     store.save_quote(item, input.key, input.text.trim())?;
+    if changed && input.offers.is_some() {
+        store.save_quote(item, &offers_key(input.key), "")?;
+    }
     load(store, item, input);
     Ok(true)
 }
@@ -781,6 +835,36 @@ fn age(ui: &mut Ui, input: &Input, stale_minutes: i64) {
     } else {
         ui.weak(&saved.read_at_local);
     }
+}
+
+/// Np. „1 po 48, 2 po 49”.
+fn offers_text(offers: &Book) -> String {
+    let level = |l: &poe2_flipper::book::Level| match l.stock {
+        Some(stock) => format!("{} po {}", grouped(stock), exact_text(l.rate)),
+        None => format!("po {}", exact_text(l.rate)),
+    };
+    offers
+        .levels()
+        .iter()
+        .map(level)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Z ilu ofert składa się krok; przy jednej nie ma czego rozbijać.
+fn fills_text(step: &Step) -> String {
+    if step.fills.len() < 2 {
+        return String::new();
+    }
+    let price = |rate: Fraction| match step.receive_currency {
+        Currency::Item => rate.recip(),
+        _ => rate,
+    };
+    step.fills
+        .iter()
+        .map(|f| format!("{} po {}", grouped(f.receive), exact_text(price(f.rate))))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn currency_name(currency: Currency, item: &str) -> &str {
@@ -837,6 +921,12 @@ fn route_card(ui: &mut Ui, index: usize, route: &RouteResult, item: &str) {
                 grouped(route.unspent),
                 currency_name(route.start, item)
             ));
+            if route.limited_by_offers {
+                ui.separator();
+                ui.colored_label(WARNING, "limit ofert").on_hover_text(
+                    "Znane oferty się kończą albo dalsze są już nieopłacalne, więc większy budżet nic nie da.",
+                );
+            }
         });
         egui::Grid::new(("steps", index))
             .spacing([18.0, 3.0])
@@ -854,6 +944,7 @@ fn route_card(ui: &mut Ui, index: usize, route: &RouteResult, item: &str) {
                         currency_name(step.receive_currency, item)
                     ));
                     ui.label(format!("{} golda", grouped(step.gold)));
+                    ui.weak(fills_text(step));
                     ui.end_row();
                 }
             });
@@ -1106,6 +1197,41 @@ mod tests {
         // 200 Chaos to 3200 Ex, a 100 szt. po 40 Ex to 4000 Ex.
         harness.get_by_label("Zysk: +800,00 Ex (+25,00%)");
         harness.get_by_label("niewydane: 0 Chaos");
+    }
+
+    #[test]
+    fn approved_offers_limit_the_route_until_price_is_edited() {
+        let mut harness = harness(|store| {
+            store.set_setting(BUDGET_EX, "3000").unwrap();
+            store.save_quote("Regal Orb", "sells_ex", "60").unwrap();
+        });
+        let mut bought = reading("Regal Orb", "Exalted Orb", (1, 48));
+        bought.offers = Book::parse("1@48; 2@49; 34@50").map(|b| b.recip());
+        let sender = harness.state().sender.clone();
+        sender.send(Message::Reading(Ok(bought))).unwrap();
+        harness.run();
+        harness.get_by_label("oferty: 1 po 48, 2 po 49, 34 po 50");
+        sender.send(Message::Decision(true)).unwrap();
+        harness.run();
+        harness.get_by_label("zapas: 37");
+        harness.get_by_label("1 po 48, 2 po 49, 34 po 50");
+        harness.get_by_label("limit ofert");
+        // 37 * 60 - (48 + 98 + 1700)
+        harness.get_by_label("Zysk: +374,00 Ex (+20,26%)");
+
+        let field = "Kupno: ile Ex za 1 szt.";
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, field)
+            .focus();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, field)
+            .type_text("0");
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(harness.query_by_label("zapas: 37").is_none());
+        assert!(harness.query_by_label("limit ofert").is_none());
     }
 
     #[test]

@@ -1,16 +1,22 @@
 //! Zrzuty z gry z zaczernionym wszystkim poza oknem giełdy i goldem gracza.
 use poe2_flipper::{
-    config::Config, market::ItemNames, ocr::Reader, rate::Fraction, reading::Reading,
+    book::Book, config::Config, market::ItemNames, ocr::Reader, rate::Fraction, reading::Reading,
 };
 
-fn read(file: &str) -> Reading {
+fn load(file: &str) -> image::RgbaImage {
+    image::open(format!("{}/tests/data/{file}", env!("CARGO_MANIFEST_DIR")))
+        .unwrap()
+        .to_rgba8()
+}
+
+fn reader() -> Reader {
     let config = Config::parse(include_str!("../config.toml")).unwrap();
-    let image = image::open(format!("{}/tests/data/{file}", env!("CARGO_MANIFEST_DIR")))
-        .unwrap()
-        .to_rgba8();
-    Reader::new(&config.ocr.languages)
-        .unwrap()
-        .read(&image, &ItemNames::embedded().all())
+    Reader::new(&config.ocr.languages).unwrap()
+}
+
+fn read(file: &str) -> Reading {
+    reader()
+        .read(&load(file), &ItemNames::embedded().all())
         .unwrap()
 }
 
@@ -89,6 +95,79 @@ fn reads_no_stock_screenshot() {
     assert_eq!(reading.player_gold, Some(46_627));
 }
 
+/// Zrzut z listą zasłania ilości i opłatę, ale nazwy, kurs i oferty są widoczne.
+#[test]
+fn reads_available_trades() {
+    let reading = read("trades_full.png");
+    assert_eq!(reading.want, "Liquid Despair");
+    assert_eq!(reading.have, "Exalted Orb");
+    assert_eq!(reading.ratio, Some(Fraction::new(1, 48)));
+    assert_eq!(reading.player_gold, Some(313_260));
+    let offers = Book::parse("1@48; 2@49; 34@50; 14@51; 4@51,75");
+    assert_eq!(reading.update().unwrap().offers, offers);
+}
+
+#[test]
+fn reads_trades_in_higher_resolution() {
+    use image::imageops::{FilterType, resize};
+    let image = resize(&load("trades_full.png"), 2560, 1440, FilterType::CatmullRom);
+    let reading = reader().read(&image, &ItemNames::embedded().all()).unwrap();
+    let offers = Book::parse("1@48; 2@49; 34@50; 14@51; 4@51,75");
+    assert_eq!(reading.update().unwrap().offers, offers);
+}
+
+#[test]
+fn reads_partially_filled_trades() {
+    let reading = read("trades_partial.png");
+    assert_eq!(reading.want, "Cryptic Key");
+    assert_eq!(reading.have, "Vaal Orb");
+    assert_eq!(reading.offers, Book::parse("1@80").map(|b| b.recip()));
+    assert!(reading.warnings.is_empty(), "{:?}", reading.warnings);
+}
+
+/// Ilości i opłata pochodzą z pierwszego zrzutu, a kurs i oferty z drugiego.
+#[test]
+fn combines_window_with_trades() {
+    let (reader, plain) = (reader(), load("ancient_rib.png"));
+    let panel = reader.locate(&plain).unwrap();
+    let names = ItemNames::embedded();
+    let reading = reader
+        .read_at(&plain, Some(&load("trades_full.png")), panel, &names.all())
+        .unwrap();
+    assert_eq!(
+        (reading.want.as_str(), reading.fee),
+        ("Ancient Rib", Some(1500))
+    );
+    assert_eq!(reading.ratio, Some(Fraction::new(1, 48)));
+    assert_eq!(reading.offers.unwrap().total(), Some(55));
+}
+
+/// Dymek „There are no available trades” nie przeszkadza w odczycie.
+#[test]
+fn reads_missing_trades() {
+    let reading = read("trades_none.png");
+    assert_eq!(reading.want, "Liquid Despair");
+    assert_eq!(reading.have, "Ancient Collarbone");
+    assert_eq!((reading.ratio, reading.offers), (None, None));
+}
+
+#[test]
+fn recognizes_open_trades_only_when_visible() {
+    for (file, open) in [
+        ("trades_full.png", true),
+        ("trades_partial.png", true),
+        ("trades_none.png", false),
+        ("chaos.png", false),
+    ] {
+        let (reader, image) = (reader(), load(file));
+        let panel = reader.locate(&image).unwrap();
+        assert_eq!(panel.covered, open, "{file}");
+        assert_eq!(reader.trades_open(&image, panel), Ok(open), "{file}");
+        let (x, y) = panel.market_point(&image);
+        assert!((600..650).contains(&x) && (185..210).contains(&y), "{file}");
+    }
+}
+
 #[test]
 #[ignore = "jednorazowe przygotowanie plików: MASK_IN=a.webp MASK_OUT=b.png"]
 fn mask_screenshot() {
@@ -99,7 +178,7 @@ fn mask_screenshot() {
     let width = image.width() as f32 / ui;
     for (x, y, pixel) in image.enumerate_pixels_mut() {
         let (x, y) = (x as f32 / ui, y as f32 / ui);
-        let exchange = (237.0..1018.0).contains(&x) && (110.0..350.0).contains(&y);
+        let exchange = (237.0..1018.0).contains(&x) && (110.0..385.0).contains(&y);
         // Pole z goldem w ekwipunku, liczone od prawej krawędzi.
         let gold = (-651.0..-543.0).contains(&(x - width)) && (865.0..895.0).contains(&y);
         if !exchange && !gold {

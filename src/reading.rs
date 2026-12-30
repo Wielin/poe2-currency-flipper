@@ -1,9 +1,18 @@
+use crate::book::{Book, Level};
 use crate::rate::{Fraction, exact_text, parse_positive};
 
 const EXALTED: &str = "Exalted Orb";
 const CHAOS: &str = "Chaos Orb";
 const DIVINE: &str = "Divine Orb";
 const MIN_SIMILARITY: f32 = 0.8;
+
+/// Lista ofert spod Market Ratio, od najlepszej. Zapas jest w sztukach „I want”.
+#[derive(Debug, Default)]
+pub struct Trades {
+    pub levels: Vec<Level>,
+    /// `false`: dalszego wiersza nie dało się odczytać.
+    pub complete: bool,
+}
 
 /// Surowe pola z OCR. Nazwy pochodzą z kilku powiększeń.
 #[derive(Debug, Default)]
@@ -12,6 +21,8 @@ pub struct RawReading {
     pub have_names: Vec<String>,
     pub order_ratio: Option<Fraction>,
     pub market_ratio: Option<Fraction>,
+    /// `None`, gdy listy ofert nie było na zrzucie.
+    pub trades: Option<Trades>,
     /// Gra pokazuje „No Stock” zamiast kursu rynkowego.
     pub no_stock: bool,
     pub want_count: Option<u64>,
@@ -29,6 +40,8 @@ pub struct Reading {
     /// `None` oznacza brak ofert („No Stock”).
     pub ratio: Option<Fraction>,
     pub market_ratio: Option<Fraction>,
+    /// Oferty z zapasem; `None`, gdy zapas jest nieznany.
+    pub offers: Option<Book>,
     /// Gold za jedną otrzymaną sztukę.
     pub fee: Option<u64>,
     /// Gold gracza; `None`, gdy ekwipunek jest zamknięty albo nieczytelny.
@@ -56,6 +69,8 @@ pub struct Update {
     pub field: PriceField,
     /// `None` czyści zapisany kurs, bo nie ma żadnych ofert.
     pub value: Option<Fraction>,
+    /// Oferty z zapasem w tym samym kierunku co `value`.
+    pub offers: Option<Book>,
     pub item_fee: Option<u64>,
 }
 
@@ -80,6 +95,7 @@ impl RawReading {
                 have,
                 ratio: None,
                 market_ratio: None,
+                offers: None,
                 fee: fee_per_unit(self.gold, self.want_count),
                 player_gold: self.player_gold,
                 warnings: vec![
@@ -94,12 +110,18 @@ impl RawReading {
         } else {
             (self.order_ratio, self.market_ratio)
         };
-        let ratio = preferred
+        let mut warnings = Vec::new();
+        let offers = self
+            .trades
+            .and_then(|trades| known_offers(trades, self.market_ratio, &mut warnings));
+        // Lista mówi, co da się wymienić od ręki, więc jest ważniejsza od obu kursów z okna.
+        let listed = offers.as_ref().map(Book::best);
+        let ratio = listed
+            .or(preferred)
             .or(fallback)
             .ok_or("Nie odczytałem kursu. Zrób odczyt jeszcze raz albo wpisz go ręcznie.")?;
 
-        let mut warnings = Vec::new();
-        if preferred.is_none() {
+        if listed.is_none() && preferred.is_none() {
             let message = if is_rate {
                 "Nie odczytałem kursu rynkowego, pokazuję kurs zlecenia."
             } else {
@@ -136,6 +158,7 @@ impl RawReading {
             have,
             ratio: Some(ratio),
             market_ratio: self.market_ratio,
+            offers,
             fee,
             player_gold: self.player_gold,
             warnings,
@@ -162,18 +185,21 @@ impl Reading {
             item: Some(self.want.clone()),
             field,
             value: self.ratio.map(|r| r.recip()),
+            offers: self.offers.as_ref().map(Book::recip),
             item_fee: self.fee,
         };
         let sale = |field| Update {
             item: Some(self.have.clone()),
             field,
             value: self.ratio,
+            offers: self.offers.clone(),
             item_fee: None,
         };
         let rate = |field| Update {
             item: None,
             field,
             value: self.ratio,
+            offers: self.offers.clone(),
             item_fee: None,
         };
         match (want, have) {
@@ -190,6 +216,25 @@ impl Reading {
             )),
         }
     }
+}
+
+/// Odrzuca listę, która nie zgadza się z kursem rynkowym, i ostrzega o niepełnej.
+fn known_offers(
+    trades: Trades,
+    market: Option<Fraction>,
+    warnings: &mut Vec<String>,
+) -> Option<Book> {
+    let count = trades.levels.len();
+    let offers = Book::new(trades.levels)
+        .filter(|offers| market.is_none_or(|market| market == offers.best()));
+    if offers.is_none() {
+        warnings.push("Nie odczytałem listy ofert, więc nie znam zapasu.".into());
+    } else if !trades.complete {
+        warnings.push(format!(
+            "Nie odczytałem całej listy ofert. Liczę tylko pierwsze: {count}."
+        ));
+    }
+    offers
 }
 
 fn is_item(name: &str) -> bool {
@@ -222,6 +267,25 @@ pub fn parse_count(text: &str) -> Option<u64> {
     let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     let valid = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
     valid.then(|| digits.parse().ok()).flatten()
+}
+
+/// Liczba powtórzona trzy razy. Niezgodne powtórzenie oznacza pomyłkę OCR.
+/// W polu są same cyfry, więc „I” oraz „l” to jedynki.
+pub fn parse_tripled(text: &str) -> Option<String> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if matches!(c, 'I' | 'l') { '1' } else { c })
+        .collect();
+    let number = text.get(..text.len() / 3)?;
+    (!number.is_empty() && text == number.repeat(3)).then(|| number.to_owned())
+}
+
+/// Jedna strona kursu. Trzy cyfry po kropce mogłyby oznaczać tysiące, więc nie zgaduje.
+pub fn parse_ratio_part(text: &str) -> Option<Fraction> {
+    let ambiguous = text.split_once('.').is_some_and(|(_, d)| d.len() > 2);
+    let valid = !ambiguous && text.chars().all(|c| c.is_ascii_digit() || c == '.');
+    valid.then(|| parse_positive(text).ok()).flatten()
 }
 
 /// Gold w ekwipunku, np. `46.627`. Pełne grupy po trzy cyfry wykrywają zgubioną cyfrę.
@@ -535,6 +599,52 @@ mod tests {
         // Ceny przedmiotów nadal biorą kurs zlecenia.
         let item = ratio(EXALTED, "Regal Orb", "105 : 1", "100 : 1");
         assert_eq!(item, (whole(105), 0));
+    }
+
+    #[test]
+    fn offers_set_the_price_and_follow_its_direction() {
+        let trades = |text: &str, complete| {
+            Some(Trades {
+                levels: Book::parse(text).unwrap().recip().levels().to_vec(),
+                complete,
+            })
+        };
+        let read = |trades, market| {
+            let mut raw = raw("Regal Orb", EXALTED, "1 : 50");
+            (raw.want_count, raw.gold) = (Some(100), Some(20_000));
+            (raw.trades, raw.market_ratio) = (trades, parse_ratio(market));
+            let reading = raw.interpret(&NAMES).unwrap();
+            (reading.update().unwrap(), reading.warnings.len())
+        };
+        let (update, warnings) = read(trades("1@48; 2@49", true), "1 : 48");
+        assert_eq!(update.value, Some(Fraction::from_integer(48)));
+        assert_eq!(update.offers, Book::parse("1@48; 2@49"));
+        assert_eq!(warnings, 0);
+
+        assert_eq!(read(trades("1@48", false), "1 : 48").1, 1);
+        // Lista niezgodna z Market Ratio to błąd OCR: zostaje kurs zlecenia bez zapasu.
+        let (update, warnings) = read(trades("1@43; 2@49", true), "1 : 48");
+        assert_eq!(update.value, Some(Fraction::from_integer(50)));
+        assert_eq!((update.offers, warnings), (None, 1));
+    }
+
+    #[test]
+    fn tripled_number_must_repeat() {
+        for (text, number) in [
+            ("444", "4"),
+            ("Ill", "1"),
+            ("34 34 34", "34"),
+            ("1.7151.715 1.715", "1.715"),
+        ] {
+            assert_eq!(parse_tripled(text).as_deref(), Some(number), "{text}");
+        }
+        for text in ["", "4", "44", "4414", "34 34", "34 34 84"] {
+            assert_eq!(parse_tripled(text), None, "{text}");
+        }
+        assert_eq!(parse_ratio_part("51.75"), Some(Fraction::new(207, 4)));
+        for text in ["1.500", "1:2", "0", "x"] {
+            assert_eq!(parse_ratio_part(text), None, "{text}");
+        }
     }
 
     #[test]

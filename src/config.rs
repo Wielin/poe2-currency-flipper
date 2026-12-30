@@ -44,7 +44,14 @@ pub struct OcrConfig {
     pub approve_hotkey: String,
     pub reject_hotkey: String,
     pub window_title: String,
+    /// Czy skrót ma sam najechać kursorem na Market Ratio, żeby odczytać oferty i ich zapas.
+    #[serde(default = "enabled")]
+    pub read_trades: bool,
     pub languages: Vec<String>,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl Config {

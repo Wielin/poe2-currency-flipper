@@ -29,5 +29,8 @@ hotkey = "F9"
 approve_hotkey = "F10"
 reject_hotkey = "F8"
 window_title = "Path of Exile 2"
+# Odczyt na chwilę przesuwa kursor na Market Ratio, żeby gra pokazała listę ofert z zapasem, i odstawia go z powrotem.
+# Przy false kursor się nie rusza, a program zakłada nieograniczony zapas (chyba że sam najedziesz przed odczytem).
+read_trades = true
 # Języki OCR w kolejności prób; muszą być zainstalowane w Windows.
 languages = ["en-US", "pl"]

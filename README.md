@@ -23,7 +23,11 @@ Testy: `cargo test`. Program czyta `config.toml` z folderu projektu, a dane zapi
 
 Gdy giełda pokazuje „No Stock”, odczyt ma napis „brak ofert”, a jego zatwierdzenie czyści zapisany kurs dla tego kierunku.
 
-Kurs Divine i Chaos na Exalted pochodzi z górnego pola „Market Ratio”. Ceny przedmiotów pochodzą z kursu zlecenia, czyli z pola między ilościami. Gdy właściwego pola nie da się odczytać, program bierze drugie i pokazuje ostrzeżenie.
+Przy odczycie kursor na chwilę sam najeżdża na „Market Ratio”, żeby gra pokazała listę ofert, a potem wraca na miejsce. Program niczego nie klika. Nie ruszaj wtedy myszą. Możesz to wyłączyć w `config.toml`: `read_trades = false`.
+
+Z listy ofert program bierze do pięciu kursów razem z zapasem. Gdy najlepsza oferta się kończy, liczy dalej po następnej. Szósty wiersz (`< 1 : 51.75`) pomija, bo gra nie podaje w nim dokładnej ceny. Ręczna zmiana kursu kasuje zapisaną listę i oznacza nieograniczony zapas.
+
+Bez listy ofert kurs Divine i Chaos na Exalted pochodzi z górnego pola „Market Ratio”, a ceny przedmiotów z kursu zlecenia, czyli z pola między ilościami. Gdy właściwego pola nie da się odczytać, program bierze drugie i pokazuje ostrzeżenie.
 
 Jeśli przy odczycie masz otwarty ekwipunek, program odczyta też Twój gold, a zatwierdzenie wpisze go jako budżet golda. Przy zamkniętym ekwipunku budżet się nie zmienia.
 
@@ -36,6 +40,9 @@ Przy kupnie wpisz w grze ilość, wtedy opłata w goldzie za sztukę policzy si�
 - Trasy są posortowane po zysku na 100 tys. golda. Stratne mają napis **STRATA**.
 - „Bez powrotu na Ex” to wariant, w którym zostajesz w Divine lub Chaos innym niż waluta startowa. Zysk jest wtedy tylko wyceną.
 - Zysk jest zawsze w Ex. Przy zakupie za Divine lub Chaos wydana waluta jest wyceniana po kursie z górnego paska, więc musi on być podany.
+- „Limit ofert” oznacza, że znane oferty się kończą albo dalsze są już nieopłacalne. Program wybiera wtedy kwotę z największym zyskiem w Ex.
+- Przy kroku z kilku ofert widać, ile sztuk przypada na każdy kurs, np. „1 po 48, 2 po 49”.
+- Wycena waluty, na którą nic nie wymieniasz, używa najlepszego kursu, bez zapasu.
 - Budżety są niezależne: każda trasa korzysta tylko ze swojej waluty startowej, a limit golda dotyczy każdej trasy osobno.
 - Program kupuje tylko tyle sztuk, ile da się w całości sprzedać. Reszta waluty zostaje jako „niewydane”.
 

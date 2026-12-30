@@ -5,10 +5,29 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
     SRCCOPY, SelectObject,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowTextW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowTextW, SetCursorPos,
+};
+
+/// Zrzut okna gry i położenie jego lewego górnego rogu na ekranie.
+pub struct Shot {
+    pub image: RgbaImage,
+    pub origin: (i32, i32),
+}
+
+pub fn cursor() -> Option<(i32, i32)> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    Some((point.x, point.y))
+}
+
+/// Tylko przesuwa kursor, nigdy nie klika.
+pub fn move_cursor((x, y): (i32, i32)) -> bool {
+    unsafe { SetCursorPos(x, y) }.is_ok()
+}
 
 /// Robi jeden zrzut okna gry. Odmawia, gdy na wierzchu jest inne okno.
-pub fn foreground_window(expected_title: &str) -> Result<RgbaImage, String> {
+pub fn foreground_window(expected_title: &str) -> Result<Shot, String> {
     let window = unsafe { GetForegroundWindow() };
     let title = title(window);
     if title.trim() != expected_title {
@@ -16,11 +35,11 @@ pub fn foreground_window(expected_title: &str) -> Result<RgbaImage, String> {
             "Na wierzchu jest „{title}”, a nie „{expected_title}”. Nic nie odczytałem."
         ));
     }
-    let image = grab(window).map_err(|e| format!("Nie udało się zrobić zrzutu: {e}"))?;
-    if image.pixels().all(|p| p.0[..3] == [0, 0, 0]) {
+    let shot = grab(window).map_err(|e| format!("Nie udało się zrobić zrzutu: {e}"))?;
+    if shot.image.pixels().all(|p| p.0[..3] == [0, 0, 0]) {
         return Err("Zrzut jest czarny. Ustaw w grze tryb Windowed Fullscreen.".into());
     }
-    Ok(image)
+    Ok(shot)
 }
 
 fn title(window: HWND) -> String {
@@ -29,7 +48,7 @@ fn title(window: HWND) -> String {
     String::from_utf16_lossy(&buffer[..usize::try_from(length).unwrap_or(0)])
 }
 
-fn grab(window: HWND) -> windows::core::Result<RgbaImage> {
+fn grab(window: HWND) -> windows::core::Result<Shot> {
     unsafe {
         let mut rect = RECT::default();
         GetClientRect(window, &mut rect)?;
@@ -37,7 +56,10 @@ fn grab(window: HWND) -> windows::core::Result<RgbaImage> {
         ClientToScreen(window, &mut origin).ok()?;
         let (width, height) = (rect.right, rect.bottom);
         if width <= 0 || height <= 0 {
-            return Ok(RgbaImage::new(0, 0));
+            return Ok(Shot {
+                image: RgbaImage::new(0, 0),
+                origin: (origin.x, origin.y),
+            });
         }
 
         let screen = GetDC(None);
@@ -91,7 +113,10 @@ fn grab(window: HWND) -> windows::core::Result<RgbaImage> {
             pixel.swap(0, 2);
             pixel[3] = 255;
         }
-        Ok(RgbaImage::from_raw(width as u32, height as u32, pixels)
-            .expect("rozmiar bufora się zgadza"))
+        Ok(Shot {
+            image: RgbaImage::from_raw(width as u32, height as u32, pixels)
+                .expect("rozmiar bufora się zgadza"),
+            origin: (origin.x, origin.y),
+        })
     }
 }

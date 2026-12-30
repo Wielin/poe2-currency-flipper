@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+use crate::book::{Book, Fill};
 use crate::config::Fees;
 use crate::rate::Fraction;
 
@@ -12,20 +13,20 @@ pub enum Currency {
 }
 
 /// Ceny w kierunku, w którym faktycznie handlujesz.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Prices {
     /// Ile Ex płacisz za 1 X.
-    pub item_cost_ex: Option<Fraction>,
+    pub item_cost_ex: Option<Book>,
     /// Ile Divine / Chaos płacisz za 1 X.
-    pub item_cost_divine: Option<Fraction>,
-    pub item_cost_chaos: Option<Fraction>,
+    pub item_cost_divine: Option<Book>,
+    pub item_cost_chaos: Option<Book>,
     /// Ile dostajesz za 1 X.
-    pub item_sells_ex: Option<Fraction>,
-    pub item_sells_divine: Option<Fraction>,
-    pub item_sells_chaos: Option<Fraction>,
+    pub item_sells_ex: Option<Book>,
+    pub item_sells_divine: Option<Book>,
+    pub item_sells_chaos: Option<Book>,
     /// Ile Ex dostajesz za 1 Divine / 1 Chaos.
-    pub divine_sells_ex: Option<Fraction>,
-    pub chaos_sells_ex: Option<Fraction>,
+    pub divine_sells_ex: Option<Book>,
+    pub chaos_sells_ex: Option<Book>,
 }
 
 /// Budżety walut są niezależne: każda trasa korzysta tylko z budżetu swojej waluty startowej.
@@ -39,13 +40,15 @@ pub struct Budget {
     pub gold: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub pay_currency: Currency,
     pub pay: i128,
     pub receive_currency: Currency,
     pub receive: i128,
     pub gold: i128,
+    /// Kolejne oferty, z których składa się krok.
+    pub fills: Vec<Fill>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +63,8 @@ pub struct RouteResult {
     pub spent_value_ex: Fraction,
     pub final_value_ex: Fraction,
     pub gold: i128,
+    /// Kwotę ogranicza zapas ofert albo to, że dalsze oferty psują wynik.
+    pub limited_by_offers: bool,
 }
 
 impl RouteResult {
@@ -93,12 +98,12 @@ impl RouteResult {
     }
 }
 
-/// `rate`: ile sztuk `to` dostajesz za jedną sztukę `from`.
-#[derive(Debug, Clone, Copy)]
+/// `offers`: ile sztuk `to` dostajesz za jedną sztukę `from`.
+#[derive(Debug, Clone)]
 struct Leg {
     from: Currency,
     to: Currency,
-    rate: Fraction,
+    offers: Book,
     fee: i128,
 }
 
@@ -106,42 +111,42 @@ struct Leg {
 /// Najlepsze na 100 tys. golda są pierwsze.
 pub fn evaluate(prices: &Prices, item_fee: u64, fees: &Fees, budget: Budget) -> Vec<RouteResult> {
     use Currency::*;
-    let one = Some(Fraction::from_integer(1));
-    let leg = |from, to, rate, fee: u64| Leg {
+    let one = Some(Book::from(Fraction::from_integer(1)));
+    let leg = |from, to, offers, fee: u64| Leg {
         from,
         to,
-        rate,
+        offers,
         fee: fee.into(),
     };
     let starts = [
-        (Exalted, prices.item_cost_ex, one, budget.exalted),
+        (Exalted, &prices.item_cost_ex, &one, budget.exalted),
         (
             Divine,
-            prices.item_cost_divine,
-            prices.divine_sells_ex,
+            &prices.item_cost_divine,
+            &prices.divine_sells_ex,
             budget.divine,
         ),
         (
             Chaos,
-            prices.item_cost_chaos,
-            prices.chaos_sells_ex,
+            &prices.item_cost_chaos,
+            &prices.chaos_sells_ex,
             budget.chaos,
         ),
     ];
     let sales = [
         (
             Divine,
-            prices.item_sells_divine,
-            prices.divine_sells_ex,
+            &prices.item_sells_divine,
+            &prices.divine_sells_ex,
             fees.divine,
         ),
         (
             Chaos,
-            prices.item_sells_chaos,
-            prices.chaos_sells_ex,
+            &prices.item_sells_chaos,
+            &prices.chaos_sells_ex,
             fees.chaos,
         ),
-        (Exalted, prices.item_sells_ex, one, fees.exalted),
+        (Exalted, &prices.item_sells_ex, &one, fees.exalted),
     ];
 
     let mut results = Vec::new();
@@ -151,21 +156,22 @@ pub fn evaluate(prices: &Prices, item_fee: u64, fees: &Fees, budget: Budget) -> 
         };
         let funds = Funds {
             limit: limit.into(),
-            value_ex: start_value,
+            value_ex: start_value.best(),
             gold: budget.gold.map(i128::from),
         };
         let buy = leg(start, Item, cost.recip(), item_fee);
-        for (target, sells, value, fee) in sales {
+        for (target, sells, value, fee) in &sales {
             let (Some(sells), Some(value)) = (sells, value) else {
                 continue;
             };
-            let sell = leg(Item, target, sells, fee);
+            let target = *target;
+            let sell = leg(Item, target, sells.clone(), *fee);
             let returned = target == Exalted || target == start;
-            results.push(solve(&[buy, sell], value, returned, funds));
+            let mut legs = vec![buy.clone(), sell];
+            results.push(solve(&legs, value.best(), returned, funds));
             if !returned {
-                let close = leg(target, Exalted, value, fees.exalted);
-                let one = Fraction::from_integer(1);
-                results.push(solve(&[buy, sell, close], one, true, funds));
+                legs.push(leg(target, Exalted, value.clone(), fees.exalted));
+                results.push(solve(&legs, Fraction::from_integer(1), true, funds));
             }
         }
     }
@@ -190,6 +196,8 @@ struct Funds {
 }
 
 /// Gold nie maleje wraz z wydaną kwotą, więc największą kwotę znajduje wyszukiwanie binarne.
+/// Przy ofertach z limitem zapasu wybiera kwotę o największym zysku: każda kolejna oferta jest
+/// gorsza, więc od pewnego miejsca kupowanie głębiej traci.
 /// `valuation` to wartość w Ex jednej sztuki waluty końcowej.
 fn solve(legs: &[Leg], valuation: Fraction, realized: bool, funds: Funds) -> RouteResult {
     let limit = funds.limit;
@@ -209,6 +217,23 @@ fn solve(legs: &[Leg], valuation: Fraction, realized: bool, funds: Funds) -> Rou
         best = plan(legs, ok);
     }
 
+    let profit = |steps: &[Step]| {
+        let received = steps.last().map_or(0, |s| s.receive);
+        valuation * received - funds.value_ex * steps.first().map_or(0, |s| s.pay)
+    };
+    let affordable = best.first().map_or(0, |s| s.pay);
+    let mut limited_by_offers = legs
+        .iter()
+        .zip(&best)
+        .any(|(leg, step)| leg.offers.total() == Some(step.receive));
+    for amount in level_ends(legs).into_iter().filter(|a| *a < affordable) {
+        let steps = plan(legs, amount);
+        if steps[0].pay > 0 && profit(&steps) > profit(&best) {
+            best = steps;
+            limited_by_offers = true;
+        }
+    }
+
     let spent = best.first().map_or(0, |s| s.pay);
     let received = best.last().map_or(0, |s| s.receive);
     RouteResult {
@@ -220,7 +245,32 @@ fn solve(legs: &[Leg], valuation: Fraction, realized: bool, funds: Funds) -> Rou
         final_value_ex: valuation * received,
         gold: total_gold(&best),
         steps: best,
+        limited_by_offers,
     }
+}
+
+/// Kwoty startowe, przy których w którymś kroku kończy się kolejna oferta.
+fn level_ends(legs: &[Leg]) -> Vec<i128> {
+    let mut amounts = Vec::new();
+    for (index, leg) in legs.iter().enumerate() {
+        let mut received = 0;
+        for stock in leg.offers.levels().iter().map_while(|l| l.stock) {
+            received += stock;
+            let start = legs[..=index]
+                .iter()
+                .rev()
+                .try_fold(received, |wanted, leg| {
+                    let available = leg.offers.total().is_none_or(|total| wanted <= total);
+                    available.then(|| cost(&leg.offers.fills(wanted)))
+                });
+            amounts.extend(start);
+        }
+    }
+    amounts
+}
+
+fn cost(fills: &[Fill]) -> i128 {
+    fills.iter().map(|f| f.pay).sum()
 }
 
 fn total_gold(steps: &[Step]) -> i128 {
@@ -230,24 +280,24 @@ fn total_gold(steps: &[Step]) -> i128 {
 /// W przód: ile najwyżej da się uzyskać. Wstecz: ile minimalnie trzeba na to wydać,
 /// żeby nie kupować (i nie opłacać goldem) sztuk, które zostałyby jako reszta.
 fn plan(legs: &[Leg], start: i128) -> Vec<Step> {
-    let mut wanted = legs.iter().fold(start, |amount, leg| {
-        (leg.rate * amount).floor().to_integer()
-    });
+    let mut wanted = legs
+        .iter()
+        .fold(start, |amount, leg| leg.offers.receive(amount));
 
     let mut steps: Vec<Step> = legs
         .iter()
         .rev()
         .map(|leg| {
             let receive = wanted;
-            wanted = (Fraction::from_integer(receive) / leg.rate)
-                .ceil()
-                .to_integer();
+            let fills = leg.offers.fills(receive);
+            wanted = cost(&fills);
             Step {
                 pay_currency: leg.from,
                 pay: wanted,
                 receive_currency: leg.to,
                 receive,
                 gold: receive * leg.fee,
+                fills,
             }
         })
         .collect();

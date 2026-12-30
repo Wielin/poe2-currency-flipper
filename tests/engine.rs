@@ -1,3 +1,4 @@
+use poe2_flipper::book::Book;
 use poe2_flipper::config::Fees;
 use poe2_flipper::engine::{Budget, Currency, Prices, RouteResult, evaluate};
 use poe2_flipper::rate::{Fraction, format_fraction, parse_positive};
@@ -8,8 +9,12 @@ const FEES: Fees = Fees {
     divine: 800,
 };
 
-fn p(text: &str) -> Option<Fraction> {
-    Some(parse_positive(text).unwrap())
+fn p(text: &str) -> Option<Book> {
+    Some(parse_positive(text).unwrap().into())
+}
+
+fn offers(text: &str) -> Option<Book> {
+    Some(Book::parse(text).unwrap())
 }
 
 fn control_prices() -> Prices {
@@ -248,5 +253,78 @@ fn gold_limits_chaos_purchases() {
     };
     for route in evaluate(&all_prices(), 200, &FEES, budget) {
         assert!(route.gold <= 50_000 && !route.is_empty());
+    }
+}
+
+#[test]
+fn moves_to_the_next_offer_when_stock_runs_out() {
+    let prices = Prices {
+        item_cost_ex: offers("1@48; 2@49; 34@50"),
+        item_sells_ex: p("60"),
+        ..Prices::default()
+    };
+    let results = evaluate(&prices, 100, &FEES, budget(1000, None));
+    let route = &results[0];
+    // 48 + 2 * 49 + 17 * 50 = 996
+    assert_eq!((route.spent, route.unspent), (996, 4));
+    let parts: Vec<_> = route.steps[0]
+        .fills
+        .iter()
+        .map(|f| (f.receive, f.pay))
+        .collect();
+    assert_eq!(parts, [(1, 48), (2, 98), (17, 850)]);
+    assert_eq!(route.profit_ex(), Fraction::from_integer(20 * 60 - 996));
+    assert!(!route.limited_by_offers);
+}
+
+#[test]
+fn stops_when_offers_end_or_stop_paying_off() {
+    let mut prices = Prices {
+        item_cost_ex: offers("1@48; 2@49; 34@50"),
+        item_sells_ex: p("60"),
+        ..Prices::default()
+    };
+    let rich = budget(100_000, None);
+    let spent = |prices: &Prices| {
+        let route = evaluate(prices, 100, &FEES, rich).remove(0);
+        assert!(route.limited_by_offers);
+        (route.steps[0].receive, route.spent)
+    };
+    assert_eq!(spent(&prices), (37, 48 + 98 + 34 * 50));
+    // Trzecia oferta kosztuje więcej, niż da się odzyskać.
+    prices.item_sells_ex = p("49,5");
+    assert_eq!(spent(&prices), (3, 146));
+    // Ogranicza sprzedaż: kupujący mają tylko 300 Ex, a potem płacą za mało.
+    prices.item_sells_ex = offers("300@60; 5000@40");
+    assert_eq!(spent(&prices), (5, 246));
+}
+
+/// Wybrana kwota ma być praktycznie tak dobra jak najlepsza ze wszystkich możliwych.
+#[test]
+fn depth_choice_is_close_to_brute_force() {
+    let prices = Prices {
+        item_cost_ex: offers("7@7; 20@7,5; 50@8,25; 90@10"),
+        item_sells_chaos: offers("9@0,63; 12@0,6; 40@0,5"),
+        chaos_sells_ex: offers("150@16; 200@15,5; 900@14"),
+        ..Prices::default()
+    };
+    for gold in [None, Some(30_000), Some(60_000)] {
+        let got = evaluate(&prices, 37, &FEES, budget(1200, gold));
+        for realized in [true, false] {
+            let best = (1..=1200)
+                .flat_map(|ex| evaluate(&prices, 37, &FEES, budget(ex, gold)))
+                .filter(|r| r.realized == realized)
+                .map(|r| r.profit_ex())
+                .max()
+                .unwrap();
+            let got = got.iter().find(|r| r.realized == realized).unwrap();
+            assert!(gold.is_none_or(|g| got.gold <= i128::from(g)));
+            // Różnica bierze się tylko z zaokrągleń do całych sztuk, tu najwyżej jeden Chaos.
+            let gap = best - got.profit_ex();
+            assert!(
+                gap <= Fraction::from_integer(16),
+                "{gold:?} {realized} {gap}"
+            );
+        }
     }
 }
